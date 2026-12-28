@@ -119,28 +119,52 @@ data class ProxyConfig(
 
             var parsedPort = rawPortText.trim().toIntOrNull() ?: 0
 
-            // Extract embedded :port (supports IPv4 / domain and bracketed [IPv6]:port)
+            // Extract embedded :port and optional :user:pass (supports IPv4 / domain and bracketed [IPv6]:port)
             if (workingHost.startsWith("[")) {
                 val closeBracket = workingHost.indexOf(']')
                 if (closeBracket > 0) {
                     val after = workingHost.substring(closeBracket + 1)
                     if (after.startsWith(":")) {
-                        val embeddedPort = after.substring(1).toIntOrNull()
+                        val parts = after.substring(1).split(':')
+                        val embeddedPort = parts.firstOrNull()?.toIntOrNull()
                         if (parsedPort == 0 && embeddedPort != null) {
                             parsedPort = embeddedPort
+                        }
+                        if (atIdx < 0 && workingUser.isEmpty() && parts.size >= 3) {
+                            workingUser = parts[1].trim()
+                            if (workingPass.isEmpty()) {
+                                workingPass = parts.drop(2).joinToString(":")
+                            }
                         }
                     }
                     workingHost = workingHost.substring(1, closeBracket).trim()
                 }
             } else {
-                val colonIdx = workingHost.lastIndexOf(':')
-                if (colonIdx > 0 && workingHost.indexOf(':') == colonIdx) {
-                    val embeddedPort = workingHost.substring(colonIdx + 1).toIntOrNull()
-                    if (embeddedPort != null) {
-                        if (parsedPort == 0) {
-                            parsedPort = embeddedPort
+                val parts = workingHost.split(':')
+                when {
+                    parts.size == 2 -> {
+                        val embeddedPort = parts[1].toIntOrNull()
+                        if (embeddedPort != null) {
+                            if (parsedPort == 0) {
+                                parsedPort = embeddedPort
+                            }
+                            workingHost = parts[0].trim()
                         }
-                        workingHost = workingHost.substring(0, colonIdx).trim()
+                    }
+                    parts.size >= 4 && atIdx < 0 -> {
+                        val embeddedPort = parts[1].toIntOrNull()
+                        if (embeddedPort != null) {
+                            if (parsedPort == 0) {
+                                parsedPort = embeddedPort
+                            }
+                            workingHost = parts[0].trim()
+                            if (workingUser.isEmpty()) {
+                                workingUser = parts[2].trim()
+                                if (workingPass.isEmpty()) {
+                                    workingPass = parts.drop(3).joinToString(":")
+                                }
+                            }
+                        }
                     }
                 }
             }

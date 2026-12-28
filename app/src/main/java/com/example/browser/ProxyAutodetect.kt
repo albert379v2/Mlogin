@@ -12,8 +12,15 @@ data class DetectedProxyExit(
     val country: String,
     val countryCode: String,
     val city: String,
-    val timezone: String
+    val timezone: String,
+    val latitude: Double? = null,
+    val longitude: Double? = null
 ) {
+    val hasCoordinates: Boolean
+        get() = latitude != null && longitude != null &&
+            latitude.isFinite() && longitude.isFinite() &&
+            latitude in -90.0..90.0 && longitude in -180.0..180.0
+
     fun summaryLabel(): String {
         val place = listOf(city, country).filter { it.isNotBlank() }.joinToString(", ")
         val parts = mutableListOf<String>()
@@ -29,7 +36,9 @@ data class AutodetectFormUpdate(
     val timezoneOverride: String,
     val locale: ProfileLocale,
     val localeSuggested: Boolean,
-    val message: String
+    val message: String,
+    val latitude: Double? = null,
+    val longitude: Double? = null
 )
 
 object ProxyAutodetectRules {
@@ -62,8 +71,8 @@ object ProxyAutodetectRules {
     /**
      * Applies a detection to the current form values. The timezone field is
      * filled only when the exit reported one; the locale changes only when
-     * the country maps clearly. Nothing else in the form is touched, and
-     * nothing is saved: the user reviews and saves with the normal flow.
+     * the country maps clearly; coordinates are carried only when valid.
+     * Nothing is saved: the user reviews and saves with the normal flow.
      */
     fun applyToForm(
         currentTimezoneOverride: String,
@@ -79,6 +88,9 @@ object ProxyAutodetectRules {
             if (detected.timezone.isBlank()) {
                 append(" La salida no reportó zona horaria; ese campo quedó como estaba.")
             }
+            if (detected.hasCoordinates) {
+                append(" Coordenadas listas para geolocalización.")
+            }
             if (suggestedLocale != null) {
                 append(" Idioma sugerido: ${suggestedLocale.code}.")
             } else {
@@ -90,7 +102,9 @@ object ProxyAutodetectRules {
             timezoneOverride = newTimezone,
             locale = suggestedLocale ?: currentLocale,
             localeSuggested = suggestedLocale != null,
-            message = message
+            message = message,
+            latitude = if (detected.hasCoordinates) detected.latitude else null,
+            longitude = if (detected.hasCoordinates) detected.longitude else null
         )
     }
 }

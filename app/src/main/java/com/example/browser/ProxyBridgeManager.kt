@@ -33,8 +33,20 @@ data class TabSpoofSpec(
     val pixelRatio: Float,
     val antiFingerprint: Boolean,
     val blockWebRtc: Boolean,
-    val seed: Int
+    val seed: Int,
+    val geoMode: String = "PROMPT",
+    val geoLatitude: Double? = null,
+    val geoLongitude: Double? = null
 ) {
+    val hasValidGeo: Boolean
+        get() {
+            val lat = geoLatitude
+            val lon = geoLongitude
+            return lat != null && lon != null &&
+                lat.isFinite() && lon.isFinite() &&
+                lat in -90.0..90.0 && lon in -180.0..180.0
+        }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("userAgent", userAgent)
         put("acceptLanguage", acceptLanguage)
@@ -51,6 +63,9 @@ data class TabSpoofSpec(
         put("antiFingerprint", antiFingerprint)
         put("blockWebRtc", blockWebRtc)
         put("seed", seed)
+        put("geoMode", geoMode)
+        put("geoLatitude", if (hasValidGeo) geoLatitude else JSONObject.NULL)
+        put("geoLongitude", if (hasValidGeo) geoLongitude else JSONObject.NULL)
     }
 
     companion object {
@@ -58,6 +73,7 @@ data class TabSpoofSpec(
             val preset = profile.toDevicePreset()
             val locale = profile.toProfileLocale()
             val ua = profile.resolvedUserAgent()
+            val validGeo = profile.hasSpoofedGeo
             return TabSpoofSpec(
                 userAgent = ua,
                 acceptLanguage = locale.acceptLanguageHeader,
@@ -73,7 +89,10 @@ data class TabSpoofSpec(
                 pixelRatio = preset.pixelRatio,
                 antiFingerprint = profile.antiFingerprint && preset != DevicePreset.NATIVE,
                 blockWebRtc = profile.blockWebRtc,
-                seed = profile.fingerprintSeed
+                seed = profile.fingerprintSeed,
+                geoMode = profile.toGeolocationMode().name,
+                geoLatitude = if (validGeo) profile.geoLatitude else null,
+                geoLongitude = if (validGeo) profile.geoLongitude else null
             )
         }
     }
@@ -164,6 +183,9 @@ class ProxyBridgeManager {
 
     @Volatile
     var onProxyError: ((String) -> Unit)? = null
+
+    @Volatile
+    var onGeoPermissionRequest: ((GeckoSession, String, String, (Boolean) -> Unit) -> Unit)? = null
 
     private fun isSharedCookieStore(storeId: String): Boolean =
         storeId.isBlank() || storeId == "firefox-default" || storeId == "firefox-private"
@@ -480,6 +502,8 @@ class ProxyBridgeManager {
 
     fun getProxyConfig(contextId: String): ProxyConfig? = proxyConfigs[contextId]
 
+    fun getSpoofSpec(contextId: String): TabSpoofSpec? = spoofSpecs[contextId]
+
     fun getProxyConfigForSession(session: GeckoSession): ProxyConfig? {
         val ctxId = synchronized(sessionToContext) { sessionToContext[session] } ?: return null
         return proxyConfigs[ctxId]
@@ -648,6 +672,27 @@ class ProxyBridgeManager {
                 return GeckoResult.fromValue(JSONObject().apply { put("ok", true) })
             }
             val ctxId = synchronized(sessionToContext) { sessionToContext[session] } ?: return null
+            if (msgType == "requestGeoPermission") {
+                val spoof = spoofSpecs[ctxId]
+                if (spoof?.geoMode == "BLOCK") {
+                    return GeckoResult.fromValue(JSONObject().apply { put("allowed", false) })
+                }
+                if (spoof?.geoMode == "ALLOW" && spoof.hasValidGeo) {
+                    return GeckoResult.fromValue(JSONObject().apply { put("allowed", true) })
+                }
+                val origin = SitePermissionRules.originOf(json?.optString("origin").orEmpty())
+                val handler = onGeoPermissionRequest
+                if (origin == null || handler == null) {
+                    return GeckoResult.fromValue(JSONObject().apply { put("allowed", false) })
+                }
+                val result = GeckoResult<Any>()
+                mainHandler.post {
+                    handler(session, ctxId, origin) { allowed ->
+                        result.complete(JSONObject().apply { put("allowed", allowed) })
+                    }
+                }
+                return result
+            }
             val isProbe = synchronized(probeCallbacks) { probeCallbacks.containsKey(session) }
             val spoof = spoofSpecs[ctxId]
             val reply = JSONObject().apply {

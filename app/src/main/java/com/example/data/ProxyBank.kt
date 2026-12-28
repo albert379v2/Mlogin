@@ -124,6 +124,17 @@ object ProxyBankRules {
         ProxyType.fromString(entry.proxyType), entry.host, entry.port, entry.username
     )
 
+    /** Cuántos perfiles usan este proxy del banco (reutiliza la regla de identidad). */
+    fun inUseCount(
+        profiles: List<TabProfileEntity>,
+        entry: SavedProxyEntity,
+        excludeProfileId: String? = null
+    ): Int = ProfileSettingsRules.proxyInUseCount(
+        profiles = profiles,
+        candidate = entry.toProxyConfig(),
+        excludeProfileId = excludeProfileId
+    )
+
     /** Elegir del banco solo rellena el formulario; no guarda el perfil. */
     fun formFieldsFrom(entry: SavedProxyEntity): ProxyFormFields {
         val config = entry.toProxyConfig()

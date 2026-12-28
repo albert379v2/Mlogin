@@ -3,6 +3,7 @@ package com.example
 import com.example.data.ProxyBankRules
 import com.example.data.ProxyType
 import com.example.data.SavedProxyEntity
+import com.example.data.TabProfileEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -130,5 +131,39 @@ class ProxyBankTest {
         assertTrue(preview.errors.isEmpty())
         assertEquals("userA", preview.valid[0].username)
         assertEquals(ProxyType.HTTP, ProxyType.fromString(preview.valid[1].proxyType))
+    }
+
+    @Test
+    fun inUseCountCountsMatchingProfilesAndExcludesSelf() {
+        val entry = SavedProxyEntity(
+            id = 1,
+            proxyType = ProxyType.SOCKS5.name,
+            host = "23.236.197.35",
+            port = 1080,
+            username = "userA",
+            password = "secret"
+        )
+        val profiles = listOf(
+            TabProfileEntity(
+                id = "p1", label = "A", contextId = "c1", slotNumber = 1,
+                currentUrl = "https://example.com", pageTitle = "", profileDirName = "dir1",
+                proxyType = ProxyType.SOCKS5.name, proxyHost = "23.236.197.35",
+                proxyPort = 1080, proxyUsername = "userA"
+            ),
+            TabProfileEntity(
+                id = "p2", label = "B", contextId = "c2", slotNumber = 2,
+                currentUrl = "https://example.com", pageTitle = "", profileDirName = "dir2",
+                proxyType = ProxyType.SOCKS5.name, proxyHost = "23.236.197.35",
+                proxyPort = 1080, proxyUsername = "userA"
+            ),
+            TabProfileEntity(
+                id = "p3", label = "C", contextId = "c3", slotNumber = 3,
+                currentUrl = "https://example.com", pageTitle = "", profileDirName = "dir3",
+                proxyType = ProxyType.HTTP.name, proxyHost = "23.236.197.35",
+                proxyPort = 1080, proxyUsername = "userA"
+            )
+        )
+        assertEquals(2, ProxyBankRules.inUseCount(profiles, entry))
+        assertEquals(1, ProxyBankRules.inUseCount(profiles, entry, excludeProfileId = "p1"))
     }
 }

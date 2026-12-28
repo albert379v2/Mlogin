@@ -112,25 +112,28 @@ async function syncPreSpoofContentScript() {
   const activeSpoof = activeContextId ? spoofsByContext[activeContextId] : null;
   if (!activeSpoof) return;
   const json = JSON.stringify(activeSpoof);
-  if (json === lastPreSpoofJson) return;
-  lastPreSpoofJson = json;
+  if (json === lastPreSpoofJson && registeredPreSpoof) return;
   const seq = ++preSpoofSeq;
   try {
-    const prev = registeredPreSpoof;
-    registeredPreSpoof = null;
-    if (prev) {
-      await prev.unregister();
-    }
-    if (seq !== preSpoofSeq) return;
-    registeredPreSpoof = await browser.contentScripts.register({
+    const nextReg = await browser.contentScripts.register({
       matches: ["<all_urls>"],
       allFrames: true,
       matchAboutBlank: true,
       runAt: "document_start",
       js: [{
-        code: `try { window.__vaultTabPreSpoof = ${json}; if (typeof window.__vaultTabUpdateCfg === "function") window.__vaultTabUpdateCfg(window.__vaultTabPreSpoof); } catch (e) {}`
+        code: `try { if (typeof window.__vaultTabPreSpoofSeq !== "number" || ${seq} >= window.__vaultTabPreSpoofSeq) { window.__vaultTabPreSpoofSeq = ${seq}; window.__vaultTabPreSpoof = ${json}; if (typeof window.__vaultTabUpdateCfg === "function") window.__vaultTabUpdateCfg(window.__vaultTabPreSpoof); } } catch (e) {}`
       }]
     });
+    if (seq !== preSpoofSeq) {
+      try { await nextReg.unregister(); } catch (e) {}
+      return;
+    }
+    const prev = registeredPreSpoof;
+    registeredPreSpoof = nextReg;
+    lastPreSpoofJson = json;
+    if (prev) {
+      try { await prev.unregister(); } catch (e) {}
+    }
   } catch (e) {}
 }
 
@@ -244,7 +247,7 @@ function applySyncedState(msg) {
     stateSynced = true;
   }
   syncWebRtcPrivacy();
-  syncPreSpoofContentScript();
+  return syncPreSpoofContentScript();
 }
 
 function connectHostPort() {
@@ -254,8 +257,10 @@ function connectHostPort() {
       if (!msg) return;
       reconnectDelayMs = 500;
       if (msg.type === "syncState") {
-        applySyncedState(msg);
-        ackState(msg.rulesVersion);
+        Promise.resolve(applySyncedState(msg)).then(
+          () => ackState(msg.rulesVersion),
+          () => ackState(msg.rulesVersion)
+        );
       } else if (msg.type === "ping") {
         try {
           nativePort.postMessage({ type: "pong", seq: msg.seq || 0 });
@@ -341,8 +346,10 @@ async function resolveContextIdOnce(requestDetails) {
       new Promise((resolve) => setTimeout(() => resolve(null), 1500))
     ]);
     if (res) {
-      applySyncedState(res);
-      ackState(res.rulesVersion);
+      Promise.resolve(applySyncedState(res)).then(
+        () => ackState(res.rulesVersion),
+        () => ackState(res.rulesVersion)
+      );
       if (res.contextId) {
         if (tabId >= 0) tabToContext[tabId] = res.contextId;
         if (!isSharedCookieStore(storeId)) {

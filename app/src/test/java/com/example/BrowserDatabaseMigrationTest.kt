@@ -19,14 +19,14 @@ import java.io.File
 
 /**
  * Migraciones seguras: sin fallback destructivo, los saltos conocidos
- * (2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 -> 11) conservan los perfiles y un salto sin
+ * (2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12) conservan los perfiles y un salto sin
  * migración falla sin borrar datos. La versión 2 fue la primera en el
  * repo; la 3 agregó timezoneOverride, la 4 el health cacheado, la 5
  * history_entries, la 6 site_permissions, la 7 el banco de proxies y la
  * 8 la organización de la lista (carpeta/etiquetas/estado/fijado), la
  * 9 el editor por secciones (nota/URL de inicio/buscador/historial), la
- * 10 los marcadores y sesiones anteriores por contenedor y la 11 las
- * plantillas de perfil.
+ * 10 los marcadores y sesiones anteriores por contenedor, la 11 las
+ * plantillas de perfil y la 12 la geolocalización por perfil.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -73,7 +73,10 @@ class BrowserDatabaseMigrationTest {
     @Test
     fun migrationsCoverKnownVersionsContiguously() {
         val jumps = BrowserDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
-        assertEquals(listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11), jumps)
+        assertEquals(
+            listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11, 11 to 12),
+            jumps
+        )
     }
 
     @Test
@@ -126,6 +129,45 @@ class BrowserDatabaseMigrationTest {
                 com.example.data.ProfileTemplateEntity(name = "Base")
             )
             assertEquals(1, db.profileTemplateDao().observeAll().first().size)
+            // Geolocalización (11 -> 12): defaults PROMPT / null / null y
+            // persistencia de ALLOW con coordenadas.
+            assertEquals("PROMPT", profile.geoMode)
+            assertEquals(null, profile.geoLatitude)
+            assertEquals(null, profile.geoLongitude)
+            db.tabProfileDao().updateFullTabConfiguration(
+                id = profile.id,
+                label = profile.label,
+                isIncognito = profile.isIncognito,
+                devicePreset = profile.devicePreset,
+                customUserAgent = profile.customUserAgent,
+                localeCode = profile.localeCode,
+                timezoneOverride = profile.timezoneOverride,
+                antiFingerprint = profile.antiFingerprint,
+                blockWebRtc = profile.blockWebRtc,
+                proxyType = profile.proxyType,
+                proxyHost = profile.proxyHost,
+                proxyPort = profile.proxyPort,
+                proxyUsername = profile.proxyUsername,
+                proxyPassword = profile.proxyPassword,
+                fingerprintSeed = profile.fingerprintSeed,
+                note = profile.note,
+                folderName = profile.folderName,
+                tagsCsv = profile.tagsCsv,
+                statusLabel = profile.statusLabel,
+                isPinned = profile.isPinned,
+                startUrl = profile.startUrl,
+                searchEngine = profile.searchEngine,
+                saveHistory = profile.saveHistory,
+                geoMode = "ALLOW",
+                geoLatitude = 40.7128,
+                geoLongitude = -74.0060,
+                lastAccessedAt = profile.lastAccessedAt
+            )
+            val updated = db.tabProfileDao().getProfileById("tab-1")!!
+            assertEquals("ALLOW", updated.geoMode)
+            assertEquals(40.7128, updated.geoLatitude!!, 0.0001)
+            assertEquals(-74.0060, updated.geoLongitude!!, 0.0001)
+            assertTrue(updated.hasSpoofedGeo)
         } finally {
             db.close()
         }

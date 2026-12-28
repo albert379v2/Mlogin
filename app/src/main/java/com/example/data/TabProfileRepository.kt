@@ -135,6 +135,9 @@ class TabProfileRepository(
             startUrl = normalizedStartUrl,
             searchEngine = config.searchEngine.name,
             saveHistory = config.saveHistory,
+            geoMode = config.geoMode.name,
+            geoLatitude = config.geoLatitude,
+            geoLongitude = config.geoLongitude,
             isOpen = isOpen,
             sortOrder = sortOrder,
             lastAccessedAt = System.currentTimeMillis()
@@ -314,6 +317,9 @@ class TabProfileRepository(
             startUrl = ProfileSettingsRules.normalizeStartUrl(config.startUrl),
             searchEngine = config.searchEngine.name,
             saveHistory = config.saveHistory,
+            geoMode = config.geoMode.name,
+            geoLatitude = config.geoLatitude,
+            geoLongitude = config.geoLongitude,
             lastAccessedAt = System.currentTimeMillis()
         )
         if (rows == 0) return null

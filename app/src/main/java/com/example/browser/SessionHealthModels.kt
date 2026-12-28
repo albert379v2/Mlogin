@@ -33,7 +33,9 @@ data class FastIpSnapshot(
     val latencyMs: Long = 0L,
     val source: String = "",
     /** Number of timed requests behind [latencyMs] (median when > 1). */
-    val latencySampleCount: Int = 1
+    val latencySampleCount: Int = 1,
+    val latitude: Double? = null,
+    val longitude: Double? = null
 ) {
     val locationLabel: String
         get() = listOf(city, country).filter { it.isNotBlank() }.joinToString(", ")

@@ -61,7 +61,7 @@ object DatabaseErrorRules {
         ProfileSessionEntity::class,
         ProfileTemplateEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = true
 )
 abstract class BrowserDatabase : RoomDatabase() {
@@ -261,10 +261,29 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Geolocalización por perfil: modo PROMPT/ALLOW/BLOCK y
+                // coordenadas opcionales (desde la IP del proxy o manuales).
+                // Default PROMPT sin coordenadas = comportamiento previo.
+                db.execSQL(
+                    "ALTER TABLE tab_profiles ADD COLUMN geoMode TEXT NOT NULL DEFAULT 'PROMPT'"
+                )
+                db.execSQL(
+                    "ALTER TABLE tab_profiles ADD COLUMN geoLatitude REAL"
+                )
+                db.execSQL(
+                    "ALTER TABLE tab_profiles ADD COLUMN geoLongitude REAL"
+                )
+            }
+        }
+
         /** Todas las migraciones conocidas, en orden. Sin fallback destructivo. */
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-            MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11
+            MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+            MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
+            MIGRATION_11_12
         )
 
         @Volatile

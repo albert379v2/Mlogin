@@ -64,6 +64,23 @@ class GeckoEngineManager(
         proxyBridge.onProxyError = { msg ->
             listener.onProxyError(msg)
         }
+        proxyBridge.onGeoPermissionRequest = { session, contextId, origin, callback ->
+            val tabId = liveTabs.entries.firstOrNull { it.value.session === session }?.key
+            if (tabId == null) {
+                callback(false)
+            } else {
+                listener.onSitePermissionRequest(
+                    SitePermissionRequest(
+                        tabId = tabId,
+                        contextId = contextId,
+                        origin = origin,
+                        kinds = listOf(SitePermissionKind.GEOLOCATION)
+                    ) { allowed, _ ->
+                        callback(allowed)
+                    }
+                )
+            }
+        }
     }
 
     private val runtime: GeckoRuntime
@@ -1490,6 +1507,15 @@ class GeckoEngineManager(
                     ContentPermissionAction.PROMPT -> {
                         val kind = SitePermissionRules
                             .kindForContentPermission(perm.permission)
+                        if (kind == SitePermissionKind.GEOLOCATION) {
+                            val spoof = proxyBridge.getSpoofSpec(contextId)
+                            when {
+                                spoof?.geoMode == "BLOCK" ->
+                                    return GeckoResult.fromValue(valueDeny)
+                                spoof?.geoMode == "ALLOW" && spoof.hasValidGeo ->
+                                    return GeckoResult.fromValue(valueAllow)
+                            }
+                        }
                         val origin = SitePermissionRules.originOf(perm.uri)
                         if (kind == null || origin == null) {
                             GeckoResult.fromValue(valueDeny)

@@ -18,6 +18,11 @@ data class ProxyTestResult(
     val message: String
 )
 
+data class ProxyDetectResult(
+    val detectedType: ProxyType?,
+    val result: ProxyTestResult
+)
+
 /**
  * Direct on-demand proxy connectivity test for HTTP, HTTPS, and SOCKS5 proxies.
  * Surfaces exact upstream status codes, server error details (e.g. Squid ACL / Authorized IP),
@@ -28,6 +33,65 @@ object ProxyTester {
     private const val READ_TIMEOUT_MS = 6000
     private const val TEST_TARGET = "api.ipify.org:443"
     private const val DDG_TARGET = "duckduckgo.com:443"
+
+    /**
+     * Probes HTTP, SOCKS5, and HTTPS (starting with [config.type] if non-direct)
+     * and returns the first protocol that completes verified HTTPS egress.
+     * On total failure, surfaces the most informative response (preferring
+     * 407/403 authentication errors over generic disconnects).
+     */
+    suspend fun detectAndTest(config: ProxyConfig): ProxyDetectResult {
+        if (config.host.isBlank() || config.port !in 1..65535) {
+            return ProxyDetectResult(
+                detectedType = null,
+                result = ProxyTestResult(
+                    ok = false,
+                    message = "Proxy incompleto: verifica Host y Puerto."
+                )
+            )
+        }
+        val baseOrder = listOf(ProxyType.HTTP, ProxyType.SOCKS5, ProxyType.HTTPS)
+        val candidates = if (config.type != ProxyType.DIRECT && config.type in baseOrder) {
+            listOf(config.type) + baseOrder.filter { it != config.type }
+        } else {
+            baseOrder
+        }
+        val failures = mutableListOf<Pair<ProxyType, ProxyTestResult>>()
+        for (candidate in candidates) {
+            val res = test(config.copy(type = candidate))
+            if (res.ok) {
+                return ProxyDetectResult(
+                    detectedType = candidate,
+                    result = ProxyTestResult(
+                        ok = true,
+                        message = "Protocolo detectado: ${candidate.displayName} · ${res.message}"
+                    )
+                )
+            }
+            failures += candidate to res
+            // Host unreachable / DNS failure affects every protocol identically.
+            if (res.message.contains("No se pudo resolver el host")) {
+                return ProxyDetectResult(detectedType = null, result = res)
+            }
+        }
+        val bestFailure = failures.firstOrNull { (_, res) ->
+            res.message.contains("407") ||
+                res.message.contains("403") ||
+                res.message.contains("exige usuario", ignoreCase = true) ||
+                res.message.contains("rechazó usuario", ignoreCase = true)
+        } ?: failures.firstOrNull()
+        val summary = if (bestFailure != null) {
+            val (type, res) = bestFailure
+            ProxyTestResult(
+                ok = false,
+                message = "No se pudo detectar un protocolo válido (HTTP/SOCKS5/HTTPS). " +
+                    "Mejor pista (${type.displayName}): ${res.message}"
+            )
+        } else {
+            ProxyTestResult(ok = false, message = "No se pudo conectar con ningún protocolo.")
+        }
+        return ProxyDetectResult(detectedType = null, result = summary)
+    }
 
     suspend fun test(config: ProxyConfig): ProxyTestResult = withContext(Dispatchers.IO) {
         if (!config.isConfigured) {

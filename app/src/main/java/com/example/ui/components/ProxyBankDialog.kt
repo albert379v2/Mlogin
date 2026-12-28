@@ -21,14 +21,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -44,18 +50,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.browser.ProxyTestResult
+import com.example.browser.ProxyTester
 import com.example.data.ProxyBankRules
 import com.example.data.ProxyConfig
 import com.example.data.ProxyType
 import com.example.data.SavedProxyEntity
+import com.example.data.TabProfileEntity
 import com.example.ui.theme.AmberProxy
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.CyberTeal
@@ -65,6 +76,7 @@ import com.example.ui.theme.MidnightSurface
 import com.example.ui.theme.SlateTextMuted
 import com.example.ui.theme.SlateTextPrimary
 import com.example.ui.theme.SlateTextSecondary
+import kotlinx.coroutines.launch
 
 private enum class ProxyBankMode { LIST, ADD, EDIT, IMPORT }
 
@@ -78,6 +90,7 @@ private enum class ProxyBankMode { LIST, ADD, EDIT, IMPORT }
 @Composable
 fun ProxyBankDialog(
     entries: List<SavedProxyEntity>,
+    allProfiles: List<TabProfileEntity> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (entry: SavedProxyEntity, isEdit: Boolean) -> Unit,
     onDelete: (SavedProxyEntity) -> Unit,
@@ -200,8 +213,12 @@ fun ProxyBankDialog(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 items(filtered, key = { it.id }) { entry ->
+                                    val inUseCount = remember(allProfiles, entry) {
+                                        ProxyBankRules.inUseCount(allProfiles, entry)
+                                    }
                                     ProxyBankRow(
                                         entry = entry,
+                                        inUseCount = inUseCount,
                                         onEdit = {
                                             editing = entry
                                             mode = ProxyBankMode.EDIT
@@ -293,8 +310,27 @@ fun ProxyBankDialog(
 }
 
 @Composable
+private fun ProxyInUseBadge(count: Int, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = AmberProxy.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, AmberProxy.copy(alpha = 0.45f)),
+        modifier = modifier
+    ) {
+        Text(
+            text = "En uso · $count",
+            style = MaterialTheme.typography.labelSmall,
+            color = AmberProxy,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
 private fun ProxyBankRow(
     entry: SavedProxyEntity,
+    inUseCount: Int,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -305,17 +341,29 @@ private fun ProxyBankRow(
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entry.displayLabel(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SlateTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = entry.displayLabel(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SlateTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (inUseCount > 0) {
+                        ProxyInUseBadge(
+                            count = inUseCount,
+                            modifier = Modifier.testTag("proxy_bank_in_use_${entry.id}")
+                        )
+                    }
+                }
                 val creds = when {
                     entry.username.isNotBlank() && entry.password.isNotBlank() ->
                         " · ${entry.username} · ••••"
@@ -331,7 +379,7 @@ private fun ProxyBankRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onEdit) {
                 Icon(
                     Icons.Rounded.Edit,
                     contentDescription = "Editar",
@@ -339,7 +387,7 @@ private fun ProxyBankRow(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onDelete) {
                 Icon(
                     Icons.Rounded.DeleteOutline,
                     contentDescription = "Borrar",
@@ -372,6 +420,38 @@ private fun ProxyBankEntryForm(
     var password by remember(initial?.id) { mutableStateOf(initial?.password ?: "") }
     var showPassword by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var testing by remember { mutableStateOf(false) }
+    var detecting by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<ProxyTestResult?>(null) }
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+
+    fun pasteFromClipboard() {
+        val raw = clipboard.getText()?.text?.trim().orEmpty()
+        if (raw.isEmpty()) {
+            error = "El portapapeles está vacío."
+            return
+        }
+        val parsed = ProxyConfig.parseInput(
+            selectedType = type,
+            rawHost = raw,
+            rawPortText = "",
+            rawUsername = "",
+            rawPassword = ""
+        ).getOrElse { err ->
+            host = raw
+            error = err.message ?: "No se pudo interpretar el proxy pegado."
+            testResult = null
+            return
+        }
+        type = parsed.type
+        host = parsed.host
+        portText = parsed.port.toString()
+        username = parsed.username
+        password = parsed.password
+        error = null
+        testResult = null
+    }
 
     Column(
         modifier = Modifier
@@ -393,7 +473,7 @@ private fun ProxyBankEntryForm(
             ProxyType.entries.filter { it != ProxyType.DIRECT }.forEach { candidate ->
                 FilterChip(
                     selected = type == candidate,
-                    onClick = { type = candidate },
+                    onClick = { type = candidate; testResult = null },
                     label = { Text(candidate.displayName) },
                     colors = FilterChipDefaults.filterChipColors(
                         containerColor = HighestContainer,
@@ -407,11 +487,24 @@ private fun ProxyBankEntryForm(
         Row(modifier = Modifier.fillMaxWidth()) {
             OutlinedTextField(
                 value = host,
-                onValueChange = { host = it; error = null },
+                onValueChange = { host = it; error = null; testResult = null },
                 label = { Text("Host / IP") },
                 singleLine = true,
+                trailingIcon = {
+                    IconButton(
+                        onClick = { pasteFromClipboard() },
+                        modifier = Modifier.testTag("proxy_bank_paste_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentPaste,
+                            contentDescription = "Pegar proxy desde el portapapeles",
+                            tint = AmberProxy,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                },
                 modifier = Modifier
-                    .weight(1.6f)
+                    .weight(1.7f)
                     .testTag("proxy_bank_host")
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -421,6 +514,7 @@ private fun ProxyBankEntryForm(
                     if (input.all { it.isDigit() } && input.length <= 5) {
                         portText = input
                         error = null
+                        testResult = null
                     }
                 },
                 label = { Text("Puerto") },
@@ -432,14 +526,14 @@ private fun ProxyBankEntryForm(
         }
         OutlinedTextField(
             value = username,
-            onValueChange = { username = it },
+            onValueChange = { username = it; testResult = null },
             label = { Text("Usuario (opcional)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
         OutlinedTextField(
             value = password,
-            onValueChange = { password = it },
+            onValueChange = { password = it; testResult = null },
             label = { Text("Contraseña (opcional)") },
             singleLine = true,
             visualTransformation = if (showPassword) {
@@ -455,13 +549,152 @@ private fun ProxyBankEntryForm(
                         } else {
                             Icons.Rounded.Visibility
                         },
-                        contentDescription = null,
+                        contentDescription = if (showPassword) {
+                            "Ocultar contraseña"
+                        } else {
+                            "Mostrar contraseña"
+                        },
                         tint = SlateTextMuted
                     )
                 }
             },
             modifier = Modifier.fillMaxWidth()
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val parsed = ProxyConfig.parseInput(
+                        selectedType = type,
+                        rawHost = host,
+                        rawPortText = portText,
+                        rawUsername = username,
+                        rawPassword = password
+                    ).getOrElse { err ->
+                        error = err.message ?: "Proxy inválido."
+                        testResult = null
+                        return@OutlinedButton
+                    }
+                    type = parsed.type
+                    host = parsed.host
+                    portText = parsed.port.toString()
+                    username = parsed.username
+                    password = parsed.password
+                    error = null
+                    testResult = null
+                    testing = true
+                    scope.launch {
+                        testResult = ProxyTester.test(parsed)
+                        testing = false
+                    }
+                },
+                enabled = !testing && !detecting,
+                border = BorderStroke(1.dp, AmberProxy.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("proxy_bank_test_button")
+            ) {
+                if (testing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = AmberProxy
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.NetworkCheck,
+                        contentDescription = null,
+                        tint = AmberProxy,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Probar", color = AmberProxy, maxLines = 1)
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    val parsed = ProxyConfig.parseInput(
+                        selectedType = type,
+                        rawHost = host,
+                        rawPortText = portText,
+                        rawUsername = username,
+                        rawPassword = password
+                    ).getOrElse { err ->
+                        error = err.message ?: "Proxy inválido."
+                        testResult = null
+                        return@OutlinedButton
+                    }
+                    host = parsed.host
+                    portText = parsed.port.toString()
+                    username = parsed.username
+                    password = parsed.password
+                    error = null
+                    testResult = null
+                    detecting = true
+                    scope.launch {
+                        val detected = ProxyTester.detectAndTest(parsed)
+                        detected.detectedType?.let { type = it }
+                        testResult = detected.result
+                        detecting = false
+                    }
+                },
+                enabled = !testing && !detecting,
+                border = BorderStroke(1.dp, CyberTeal.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("proxy_bank_detect_button")
+            ) {
+                if (detecting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = CyberTeal
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoFixHigh,
+                        contentDescription = null,
+                        tint = CyberTeal,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Auto", color = CyberTeal, maxLines = 1)
+                }
+            }
+        }
+        testResult?.let { result ->
+            val accent = if (result.ok) CyberTeal else CoralAlert
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = accent.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (result.ok) {
+                            Icons.Rounded.CheckCircle
+                        } else {
+                            Icons.Rounded.ErrorOutline
+                        },
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = result.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = accent
+                    )
+                }
+            }
+        }
         error?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = CoralAlert)
         }
@@ -611,6 +844,8 @@ private fun ProxyBankImportForm(
 @Composable
 fun ProxyBankPickerDialog(
     entries: List<SavedProxyEntity>,
+    allProfiles: List<TabProfileEntity> = emptyList(),
+    excludeProfileId: String? = null,
     onDismiss: () -> Unit,
     onSelect: (SavedProxyEntity) -> Unit
 ) {
@@ -652,6 +887,9 @@ fun ProxyBankPickerDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(filtered, key = { it.id }) { entry ->
+                            val inUseCount = remember(allProfiles, entry, excludeProfileId) {
+                                ProxyBankRules.inUseCount(allProfiles, entry, excludeProfileId)
+                            }
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = HighestContainer,
@@ -670,13 +908,28 @@ fun ProxyBankPickerDialog(
                                         vertical = 8.dp
                                     )
                                 ) {
-                                    Text(
-                                        text = entry.displayLabel(),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = SlateTextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.displayLabel(),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = SlateTextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (inUseCount > 0) {
+                                            ProxyInUseBadge(
+                                                count = inUseCount,
+                                                modifier = Modifier.testTag(
+                                                    "proxy_bank_picker_in_use_${entry.id}"
+                                                )
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = "${ProxyType.fromString(entry.proxyType).displayName} " +
                                             "${entry.host}:${entry.port}",

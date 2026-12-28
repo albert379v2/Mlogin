@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.ProxyConfig
 import com.example.data.ProxyType
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -43,6 +44,50 @@ class ProxyConfigTest {
             assertFalse(config.isConfigured)
             assertTrue(config.isInvalid)
         }
+    }
+
+    @Test
+    fun parseInputExtractsHostPortUserAndPassword() {
+        val parsed = ProxyConfig.parseInput(
+            selectedType = ProxyType.HTTP,
+            rawHost = "23.236.197.35:8080:userA:pass:with:colon",
+            rawPortText = "",
+            rawUsername = "",
+            rawPassword = ""
+        ).getOrThrow()
+        assertEquals(ProxyType.HTTP, parsed.type)
+        assertEquals("23.236.197.35", parsed.host)
+        assertEquals(8080, parsed.port)
+        assertEquals("userA", parsed.username)
+        assertEquals("pass:with:colon", parsed.password)
+    }
+
+    @Test
+    fun parseInputExtractsIpv6AndSchemeFormats() {
+        val ipv6 = ProxyConfig.parseInput(
+            selectedType = ProxyType.HTTP,
+            rawHost = "[2001:db8::1]:1080:userB:secretB",
+            rawPortText = "",
+            rawUsername = "",
+            rawPassword = ""
+        ).getOrThrow()
+        assertEquals("2001:db8::1", ipv6.host)
+        assertEquals(1080, ipv6.port)
+        assertEquals("userB", ipv6.username)
+        assertEquals("secretB", ipv6.password)
+
+        val socks = ProxyConfig.parseInput(
+            selectedType = ProxyType.HTTP,
+            rawHost = "socks5://userC:secretC@198.20.167.221:1080",
+            rawPortText = "",
+            rawUsername = "",
+            rawPassword = ""
+        ).getOrThrow()
+        assertEquals(ProxyType.SOCKS5, socks.type)
+        assertEquals("198.20.167.221", socks.host)
+        assertEquals(1080, socks.port)
+        assertEquals("userC", socks.username)
+        assertEquals("secretC", socks.password)
     }
 }
 

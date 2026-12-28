@@ -599,6 +599,7 @@ internal fun VaultBrowserRoot(
         if (showProxyBank) {
             ProxyBankDialog(
                 entries = savedProxies,
+                allProfiles = uiState.openTabs + uiState.archivedProfiles,
                 onDismiss = { viewModel.dismissProxyBank() },
                 onSave = { entry, isEdit ->
                     viewModel.saveProxyToBank(entry, isEdit)

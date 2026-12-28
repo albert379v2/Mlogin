@@ -87,6 +87,8 @@ interface TabProfileDao {
             "statusLabel = :statusLabel, isPinned = :isPinned, " +
             "startUrl = :startUrl, searchEngine = :searchEngine, " +
             "saveHistory = :saveHistory, " +
+            "geoMode = :geoMode, geoLatitude = :geoLatitude, " +
+            "geoLongitude = :geoLongitude, " +
             "lastAccessedAt = :lastAccessedAt WHERE id = :id"
     )
     suspend fun updateFullTabConfiguration(
@@ -113,6 +115,9 @@ interface TabProfileDao {
         startUrl: String,
         searchEngine: String,
         saveHistory: Boolean,
+        geoMode: String,
+        geoLatitude: Double?,
+        geoLongitude: Double?,
         lastAccessedAt: Long
     ): Int
 

@@ -8,7 +8,10 @@
     hardwareConcurrency: 8,
     webglVendor: "Qualcomm",
     webglRenderer: "Adreno (TM) 650",
-    seed: 0
+    seed: 0,
+    geoMode: "PROMPT",
+    geoLatitude: null,
+    geoLongitude: null
   };
 
   function injectPageShield(initialCfg) {
@@ -60,18 +63,71 @@
             if (!win || win.__vaultWindowPatched) return;
             win.__vaultWindowPatched = true;
 
+            const fnToStringMap = new WeakMap();
+            const origFnToString = (win.Function && win.Function.prototype && typeof win.Function.prototype.toString === "function")
+              ? win.Function.prototype.toString
+              : null;
+            const sampleNativeStr = (() => {
+              try {
+                return origFnToString ? origFnToString.call(origFnToString) : "";
+              } catch (e) {
+                return "";
+              }
+            })();
+            const nativeTail = sampleNativeStr.indexOf("{\\n") >= 0
+              ? "() {\\n    [native code]\\n}"
+              : "() { [native code] }";
+
+            const markNative = (fn, name) => {
+              if (typeof fn !== "function") return fn;
+              const label = typeof name === "string" ? name : (fn.name || "");
+              try {
+                Object.defineProperty(fn, "name", { value: label, configurable: true });
+              } catch (e) {}
+              try {
+                fnToStringMap.set(fn, "function " + label + nativeTail);
+              } catch (e) {}
+              return fn;
+            };
+
+            if (origFnToString) {
+              const wrappedToString = function() {
+                if (fnToStringMap.has(this)) {
+                  return fnToStringMap.get(this);
+                }
+                return origFnToString.apply(this, arguments);
+              };
+              markNative(wrappedToString, "toString");
+              try {
+                Object.defineProperty(win.Function.prototype, "toString", {
+                  value: wrappedToString,
+                  writable: true,
+                  enumerable: false,
+                  configurable: true
+                });
+              } catch (e) {}
+            }
+
             const defGetter = (proto, prop, getter) => {
               if (!proto) return;
               const origDesc = Object.getOwnPropertyDescriptor(proto, prop);
+              const getterFn = markNative(function() {
+                return getter(this, origDesc);
+              }, "get " + prop);
               try {
                 Object.defineProperty(proto, prop, {
-                  get: function() {
-                    return getter(this, origDesc);
-                  },
+                  get: getterFn,
+                  enumerable: origDesc ? origDesc.enumerable : true,
                   configurable: true
                 });
               } catch (e) {}
             };
+
+            const hasExplicitLocale = (locales) =>
+              locales !== undefined && locales !== null &&
+              !(Array.isArray(locales) && locales.length === 0);
+            const effectiveLocales = (locales) =>
+              (!hasExplicitLocale(locales) && cfg.localeCode) ? cfg.localeCode : locales;
 
             // Locale & Navigator
             if (win.Navigator && win.Navigator.prototype) {
@@ -101,78 +157,308 @@
               });
             }
 
-            // Optional per-profile timezone override (keeps Intl & Date offset aligned with proxy IP)
+            // Optional per-profile timezone override (keeps Intl, Date offset,
+            // Date.prototype formatting/getters, Date(), and multi-arg new Date
+            // aligned with the proxy IP's timezone)
             if (win.Intl && win.Intl.DateTimeFormat && win.Intl.DateTimeFormat.prototype) {
               const OrigDTF = win.Intl.DateTimeFormat;
               const origResolved = OrigDTF.prototype.resolvedOptions;
-              const getZoneOffsetMinutes = (dateObj, tz) => {
+              const OrigDate = win.Date;
+              const origGetTime = OrigDate && OrigDate.prototype ? OrigDate.prototype.getTime : null;
+              const origSetTime = OrigDate && OrigDate.prototype ? OrigDate.prototype.setTime : null;
+              const origOffset = OrigDate && OrigDate.prototype ? OrigDate.prototype.getTimezoneOffset : null;
+              const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+              const WEEKDAY_TO_INDEX = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+              const dtfCache = new Map();
+
+              const getFormatter = (tz) => {
+                if (dtfCache.has(tz)) return dtfCache.get(tz);
                 try {
-                  const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
-                  if (Number.isNaN(d.getTime())) return null;
-                  const parts = new OrigDTF("en-US", {
+                  const fmt = new OrigDTF("en-US", {
                     timeZone: tz,
                     hour12: false,
+                    hourCycle: "h23",
+                    weekday: "short",
                     year: "numeric",
                     month: "2-digit",
                     day: "2-digit",
                     hour: "2-digit",
                     minute: "2-digit",
-                    second: "2-digit"
-                  }).formatToParts(d);
+                    second: "2-digit",
+                    timeZoneName: "long"
+                  });
+                  dtfCache.set(tz, fmt);
+                  return fmt;
+                } catch (e) {
+                  dtfCache.set(tz, null);
+                  return null;
+                }
+              };
+
+              const getZonedParts = (dateOrMs, tz) => {
+                try {
+                  const ms = typeof dateOrMs === "number" ? dateOrMs : origGetTime.call(dateOrMs);
+                  if (!Number.isFinite(ms)) return null;
+                  const fmt = getFormatter(tz);
+                  if (!fmt) return null;
+                  const parts = fmt.formatToParts(new OrigDate(ms));
                   const map = {};
                   for (const p of parts) map[p.type] = p.value;
-                  const h = map.hour === "24" ? 0 : Number(map.hour);
-                  const asUtc = Date.UTC(
-                    Number(map.year),
-                    Number(map.month) - 1,
-                    Number(map.day),
-                    h,
-                    Number(map.minute),
-                    Number(map.second)
-                  );
-                  return Math.round((d.getTime() - asUtc) / 60000);
+                  const year = Number(map.year);
+                  const month = Number(map.month);
+                  const day = Number(map.day);
+                  const hourRaw = Number(map.hour);
+                  const hour = hourRaw === 24 ? 0 : hourRaw;
+                  const minute = Number(map.minute);
+                  const second = Number(map.second);
+                  if (
+                    !Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day) ||
+                    !Number.isFinite(hour) || !Number.isFinite(minute) || !Number.isFinite(second)
+                  ) {
+                    return null;
+                  }
+                  const asUtcDate = new OrigDate(0);
+                  asUtcDate.setUTCFullYear(year, month - 1, day);
+                  asUtcDate.setUTCHours(hour, minute, second, 0);
+                  const truncatedMs = Math.floor(ms / 1000) * 1000;
+                  const offsetMin = Math.round((truncatedMs - origGetTime.call(asUtcDate)) / 60000);
+                  const weekdayStr = map.weekday || "";
+                  const weekdayIdx = Object.prototype.hasOwnProperty.call(WEEKDAY_TO_INDEX, weekdayStr)
+                    ? WEEKDAY_TO_INDEX[weekdayStr]
+                    : asUtcDate.getUTCDay();
+                  return {
+                    year: year,
+                    month: month,
+                    day: day,
+                    hour: hour,
+                    minute: minute,
+                    second: second,
+                    weekday: weekdayStr || ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][weekdayIdx],
+                    weekdayIdx: weekdayIdx,
+                    offsetMin: offsetMin,
+                    tzName: map.timeZoneName || tz
+                  };
                 } catch (e) {
                   return null;
                 }
               };
 
+              const pad2 = (n) => (n < 10 ? "0" + n : String(n));
+              const pad4 = (n) => {
+                if (n < 0) return "-" + String(Math.abs(n)).padStart(4, "0");
+                return String(n).padStart(4, "0");
+              };
+              const formatGmtOffset = (offsetMin) => {
+                const sign = offsetMin <= 0 ? "+" : "-";
+                const abs = Math.abs(offsetMin);
+                return "GMT" + sign + pad2(Math.floor(abs / 60)) + pad2(abs % 60);
+              };
+              const formatDatePart = (zp) =>
+                zp.weekday + " " + MONTH_SHORT[zp.month - 1] + " " + pad2(zp.day) + " " + pad4(zp.year);
+              const formatTimePart = (zp) =>
+                pad2(zp.hour) + ":" + pad2(zp.minute) + ":" + pad2(zp.second) + " " +
+                formatGmtOffset(zp.offsetMin) + " (" + zp.tzName + ")";
+
               if (origResolved) {
-                OrigDTF.prototype.resolvedOptions = function() {
+                OrigDTF.prototype.resolvedOptions = markNative(function() {
                   const res = origResolved.call(this);
                   if (cfg.timezone && !this.__vaultHasExplicitTz) {
                     res.timeZone = cfg.timezone;
                   }
                   return res;
-                };
+                }, "resolvedOptions");
               }
 
               const WrappedDTF = function(locales, options) {
-                const hasExplicit = options && options.timeZone;
+                const hasExplicit = options && options.timeZone !== undefined;
                 const nextOpts = (cfg.timezone && !hasExplicit)
                   ? Object.assign({}, options || {}, { timeZone: cfg.timezone })
                   : options;
-                const inst = new OrigDTF(locales, nextOpts);
+                const nextLocales = effectiveLocales(locales);
+                let inst;
+                try {
+                  inst = new OrigDTF(nextLocales, nextOpts);
+                } catch (e) {
+                  inst = new OrigDTF(locales, nextOpts);
+                }
                 try {
                   Object.defineProperty(inst, "__vaultHasExplicitTz", { value: !!hasExplicit });
                 } catch (e) {}
                 return inst;
               };
               WrappedDTF.prototype = OrigDTF.prototype;
-              WrappedDTF.supportedLocalesOf = OrigDTF.supportedLocalesOf.bind(OrigDTF);
+              WrappedDTF.supportedLocalesOf = markNative(
+                OrigDTF.supportedLocalesOf.bind(OrigDTF),
+                "supportedLocalesOf"
+              );
+              markNative(WrappedDTF, "DateTimeFormat");
               try {
                 win.Intl.DateTimeFormat = WrappedDTF;
               } catch (e) {}
 
-              if (win.Date && win.Date.prototype && win.Date.prototype.getTimezoneOffset) {
-                const origOffset = win.Date.prototype.getTimezoneOffset;
-                win.Date.prototype.getTimezoneOffset = function() {
-                  if (cfg.timezone) {
-                    const computed = getZoneOffsetMinutes(this, cfg.timezone);
-                    if (computed !== null) return computed;
+              if (OrigDate && OrigDate.prototype && origGetTime && origOffset) {
+                const DateP = OrigDate.prototype;
+
+                DateP.getTimezoneOffset = markNative(function() {
+                  const ms = origGetTime.call(this);
+                  if (cfg.timezone && Number.isFinite(ms)) {
+                    const zp = getZonedParts(ms, cfg.timezone);
+                    if (zp !== null) return zp.offsetMin;
                   }
                   return origOffset.call(this);
+                }, "getTimezoneOffset");
+
+                const origToString = DateP.toString;
+                if (origToString) {
+                  DateP.toString = markNative(function() {
+                    const ms = origGetTime.call(this);
+                    if (cfg.timezone && Number.isFinite(ms)) {
+                      const zp = getZonedParts(ms, cfg.timezone);
+                      if (zp !== null) return formatDatePart(zp) + " " + formatTimePart(zp);
+                    }
+                    return origToString.call(this);
+                  }, "toString");
+                }
+
+                const origToDateString = DateP.toDateString;
+                if (origToDateString) {
+                  DateP.toDateString = markNative(function() {
+                    const ms = origGetTime.call(this);
+                    if (cfg.timezone && Number.isFinite(ms)) {
+                      const zp = getZonedParts(ms, cfg.timezone);
+                      if (zp !== null) return formatDatePart(zp);
+                    }
+                    return origToDateString.call(this);
+                  }, "toDateString");
+                }
+
+                const origToTimeString = DateP.toTimeString;
+                if (origToTimeString) {
+                  DateP.toTimeString = markNative(function() {
+                    const ms = origGetTime.call(this);
+                    if (cfg.timezone && Number.isFinite(ms)) {
+                      const zp = getZonedParts(ms, cfg.timezone);
+                      if (zp !== null) return formatTimePart(zp);
+                    }
+                    return origToTimeString.call(this);
+                  }, "toTimeString");
+                }
+
+                const wrapLocaleMethod = (methodName) => {
+                  const origMethod = DateP[methodName];
+                  if (!origMethod) return;
+                  DateP[methodName] = markNative(function(locales, options) {
+                    const ms = origGetTime.call(this);
+                    if (Number.isFinite(ms)) {
+                      const nextLocales = effectiveLocales(locales);
+                      const hasExplicit = options && typeof options === "object" && options.timeZone !== undefined;
+                      const shouldAddTz = !!(cfg.timezone && !hasExplicit && (options === undefined || options === null || typeof options === "object"));
+                      const shouldAddLocale = nextLocales !== locales;
+                      if (shouldAddTz || shouldAddLocale) {
+                        const nextOpts = shouldAddTz
+                          ? Object.assign({}, options || {}, { timeZone: cfg.timezone })
+                          : options;
+                        try {
+                          return origMethod.call(this, nextLocales, nextOpts);
+                        } catch (e) {}
+                      }
+                    }
+                    return origMethod.apply(this, arguments);
+                  }, methodName);
                 };
+                wrapLocaleMethod("toLocaleString");
+                wrapLocaleMethod("toLocaleDateString");
+                wrapLocaleMethod("toLocaleTimeString");
+
+                const wrapLocalGetter = (methodName, extractor) => {
+                  const origGetter = DateP[methodName];
+                  if (!origGetter) return;
+                  DateP[methodName] = markNative(function() {
+                    const ms = origGetTime.call(this);
+                    if (cfg.timezone && Number.isFinite(ms)) {
+                      const zp = getZonedParts(ms, cfg.timezone);
+                      if (zp !== null) return extractor(zp);
+                    }
+                    return origGetter.call(this);
+                  }, methodName);
+                };
+                wrapLocalGetter("getFullYear", (zp) => zp.year);
+                wrapLocalGetter("getYear", (zp) => zp.year - 1900);
+                wrapLocalGetter("getMonth", (zp) => zp.month - 1);
+                wrapLocalGetter("getDate", (zp) => zp.day);
+                wrapLocalGetter("getDay", (zp) => zp.weekdayIdx);
+                wrapLocalGetter("getHours", (zp) => zp.hour);
+                wrapLocalGetter("getMinutes", (zp) => zp.minute);
+                wrapLocalGetter("getSeconds", (zp) => zp.second);
+
+                if (typeof win.Proxy === "function" && origSetTime) {
+                  try {
+                    const WrappedDate = new win.Proxy(OrigDate, {
+                      apply: function() {
+                        return DateP.toString.call(new OrigDate());
+                      },
+                      construct: function(target, args, newTarget) {
+                        const inst = Reflect.construct(target, args, newTarget);
+                        if (cfg.timezone && args.length >= 2) {
+                          const t0 = origGetTime.call(inst);
+                          if (Number.isFinite(t0)) {
+                            const realOff = origOffset.call(inst);
+                            const zp1 = getZonedParts(t0, cfg.timezone);
+                            if (zp1 !== null && zp1.offsetMin !== realOff) {
+                              let adjusted = t0 + (zp1.offsetMin - realOff) * 60000;
+                              const zp2 = getZonedParts(adjusted, cfg.timezone);
+                              if (zp2 !== null && zp2.offsetMin !== zp1.offsetMin) {
+                                adjusted = t0 + (zp2.offsetMin - realOff) * 60000;
+                              }
+                              origSetTime.call(inst, adjusted);
+                            }
+                          }
+                        }
+                        return inst;
+                      }
+                    });
+                    markNative(WrappedDate, "Date");
+                    win.Date = WrappedDate;
+                    try {
+                      Object.defineProperty(DateP, "constructor", {
+                        value: WrappedDate,
+                        writable: true,
+                        enumerable: false,
+                        configurable: true
+                      });
+                    } catch (e) {}
+                  } catch (e) {}
+                }
               }
+
+              const wrapIntlCtor = (ctorName) => {
+                if (!win.Intl || typeof win.Intl[ctorName] !== "function") return;
+                const OrigCtor = win.Intl[ctorName];
+                const WrappedCtor = function(locales, options) {
+                  const nextLocales = effectiveLocales(locales);
+                  try {
+                    return new OrigCtor(nextLocales, options);
+                  } catch (e) {
+                    return new OrigCtor(locales, options);
+                  }
+                };
+                WrappedCtor.prototype = OrigCtor.prototype;
+                if (typeof OrigCtor.supportedLocalesOf === "function") {
+                  WrappedCtor.supportedLocalesOf = markNative(
+                    OrigCtor.supportedLocalesOf.bind(OrigCtor),
+                    "supportedLocalesOf"
+                  );
+                }
+                markNative(WrappedCtor, ctorName);
+                try {
+                  win.Intl[ctorName] = WrappedCtor;
+                } catch (e) {}
+              };
+              wrapIntlCtor("NumberFormat");
+              wrapIntlCtor("RelativeTimeFormat");
+              wrapIntlCtor("PluralRules");
+              wrapIntlCtor("Collator");
+              wrapIntlCtor("ListFormat");
             }
 
             // Screen dimensions & DPR
@@ -200,13 +486,13 @@
             const patchWebGL = (Proto) => {
               if (!Proto || !Proto.prototype || !Proto.prototype.getParameter) return;
               const origGetParam = Proto.prototype.getParameter;
-              Proto.prototype.getParameter = function(param) {
+              Proto.prototype.getParameter = markNative(function(param) {
                 if (cfg.antiFingerprint) {
                   if (param === 37445 && cfg.webglVendor) return cfg.webglVendor;
                   if (param === 37446 && cfg.webglRenderer) return cfg.webglRenderer;
                 }
                 return origGetParam.apply(this, arguments);
-              };
+              }, "getParameter");
             };
             patchWebGL(win.WebGLRenderingContext);
             patchWebGL(win.WebGL2RenderingContext);
@@ -238,24 +524,24 @@
                 }
               };
 
-              win.HTMLCanvasElement.prototype.toDataURL = function() {
+              win.HTMLCanvasElement.prototype.toDataURL = markNative(function() {
                 const clone = makeNoisyClone(this);
                 if (clone) return origToDataURL.apply(clone, arguments);
                 return origToDataURL.apply(this, arguments);
-              };
+              }, "toDataURL");
 
               if (origToBlob) {
-                win.HTMLCanvasElement.prototype.toBlob = function() {
+                win.HTMLCanvasElement.prototype.toBlob = markNative(function() {
                   const clone = makeNoisyClone(this);
                   if (clone) return origToBlob.apply(clone, arguments);
                   return origToBlob.apply(this, arguments);
-                };
+                }, "toBlob");
               }
             }
 
             if (win.CanvasRenderingContext2D && win.CanvasRenderingContext2D.prototype) {
               const origGetImageData = win.CanvasRenderingContext2D.prototype.getImageData;
-              win.CanvasRenderingContext2D.prototype.getImageData = function() {
+              win.CanvasRenderingContext2D.prototype.getImageData = markNative(function() {
                 const img = origGetImageData.apply(this, arguments);
                 if (cfg.antiFingerprint && cfg.seed && this.canvas && this.canvas.width > 0 && this.canvas.height > 0) {
                   try {
@@ -263,14 +549,14 @@
                   } catch (e) {}
                 }
                 return img;
-              };
+              }, "getImageData");
             }
 
             // AudioBuffer deterministic noise
             if (win.AudioBuffer && win.AudioBuffer.prototype && win.AudioBuffer.prototype.getChannelData) {
               const origGetChannelData = win.AudioBuffer.prototype.getChannelData;
               const noisyBuffers = new WeakSet();
-              win.AudioBuffer.prototype.getChannelData = function(channel) {
+              win.AudioBuffer.prototype.getChannelData = markNative(function(channel) {
                 const data = origGetChannelData.apply(this, arguments);
                 if (cfg.antiFingerprint && cfg.seed && data && data.length > 0 && !noisyBuffers.has(data)) {
                   noisyBuffers.add(data);
@@ -284,7 +570,7 @@
                   } catch (e) {}
                 }
                 return data;
-              };
+              }, "getChannelData");
             }
 
             // WebRTC blocking / leak guard
@@ -298,6 +584,7 @@
                 return new OrigRtc(...args);
               };
               GuardedRtc.prototype = OrigRtc.prototype;
+              markNative(GuardedRtc, propName);
               try {
                 win[propName] = GuardedRtc;
               } catch (e) {}
@@ -306,27 +593,228 @@
             wrapRtc("webkitRTCPeerConnection");
             wrapRtc("mozRTCPeerConnection");
 
+            // Per-profile Geolocation & Permissions spoofing (never leaks real GPS
+            // when geoMode is BLOCK or valid spoofed coordinates are configured)
+            const hasSpoofedGeo = () =>
+              typeof cfg.geoLatitude === "number" &&
+              typeof cfg.geoLongitude === "number" &&
+              Number.isFinite(cfg.geoLatitude) &&
+              Number.isFinite(cfg.geoLongitude) &&
+              cfg.geoLatitude >= -90 && cfg.geoLatitude <= 90 &&
+              cfg.geoLongitude >= -180 && cfg.geoLongitude <= 180;
+
+            const makeGeoError = (code, message) => ({
+              code: code,
+              message: message,
+              PERMISSION_DENIED: 1,
+              POSITION_UNAVAILABLE: 2,
+              TIMEOUT: 3
+            });
+
+            const makeGeoPosition = () => ({
+              coords: {
+                latitude: cfg.geoLatitude,
+                longitude: cfg.geoLongitude,
+                accuracy: 25 + (Math.abs(Number(cfg.seed) || 0) % 40),
+                altitude: null,
+                altitudeAccuracy: null,
+                heading: null,
+                speed: null
+              },
+              timestamp: Date.now()
+            });
+
+            let geoDecision = null;
+            let geoAskSeq = 0;
+            const pendingGeoAsks = new Map();
+            try {
+              win.addEventListener("__vaultTabGeoAnswer", (ev) => {
+                try {
+                  if (!ev || typeof ev.detail !== "string") return;
+                  const payload = JSON.parse(ev.detail);
+                  const cb = pendingGeoAsks.get(payload.id);
+                  if (!cb) return;
+                  pendingGeoAsks.delete(payload.id);
+                  cb(!!payload.allowed);
+                } catch (e) {}
+              });
+            } catch (e) {}
+
+            const askGeoPermission = (cb) => {
+              const id = ++geoAskSeq;
+              let settled = false;
+              const finish = (allowed) => {
+                if (settled) return;
+                settled = true;
+                pendingGeoAsks.delete(id);
+                geoDecision = allowed ? "granted" : "denied";
+                cb(allowed);
+              };
+              pendingGeoAsks.set(id, finish);
+              const origin = (win.location && win.location.origin) ? win.location.origin : "";
+              try {
+                win.dispatchEvent(new win.CustomEvent("__vaultTabGeoAsk", {
+                  detail: JSON.stringify({ id: id, origin: origin })
+                }));
+              } catch (e) {
+                finish(false);
+                return;
+              }
+              try {
+                win.setTimeout(() => finish(false), 30000);
+              } catch (e) {}
+            };
+
+            const geoTarget = (win.Geolocation && win.Geolocation.prototype)
+              ? win.Geolocation.prototype
+              : (win.navigator && win.navigator.geolocation ? win.navigator.geolocation : null);
+
+            if (geoTarget) {
+              const origGetCurrent = geoTarget.getCurrentPosition;
+              const origWatch = geoTarget.watchPosition;
+              const origClear = geoTarget.clearWatch;
+              let nextVirtualWatchId = 100000;
+              const watchRegistry = new Map();
+
+              const resolveSpoofedGeo = (successCb, errorCb, watchEntry) => {
+                const mode = cfg.geoMode || "PROMPT";
+                if (mode === "BLOCK") {
+                  const t = win.setTimeout(() => {
+                    if (watchEntry) watchEntry.timer = null;
+                    if (watchEntry && watchEntry.cleared) return;
+                    if (typeof errorCb === "function") {
+                      errorCb(makeGeoError(1, "User denied Geolocation"));
+                    }
+                  }, 0);
+                  if (watchEntry) watchEntry.timer = t;
+                  return;
+                }
+                if (mode === "ALLOW") {
+                  const t = win.setTimeout(() => {
+                    if (watchEntry) watchEntry.timer = null;
+                    if (watchEntry && watchEntry.cleared) return;
+                    if (typeof successCb === "function") {
+                      successCb(makeGeoPosition());
+                    }
+                  }, 0);
+                  if (watchEntry) watchEntry.timer = t;
+                  return;
+                }
+                askGeoPermission((allowed) => {
+                  if (watchEntry && watchEntry.cleared) return;
+                  if (allowed) {
+                    if (typeof successCb === "function") {
+                      successCb(makeGeoPosition());
+                    }
+                  } else if (typeof errorCb === "function") {
+                    errorCb(makeGeoError(1, "User denied Geolocation"));
+                  }
+                });
+              };
+
+              geoTarget.getCurrentPosition = markNative(function(successCb, errorCb, options) {
+                if (cfg.geoMode === "BLOCK" || hasSpoofedGeo()) {
+                  resolveSpoofedGeo(successCb, errorCb, null);
+                  return;
+                }
+                if (typeof origGetCurrent === "function") {
+                  return origGetCurrent.apply(this, arguments);
+                }
+                if (typeof errorCb === "function") {
+                  win.setTimeout(() => errorCb(makeGeoError(2, "Position unavailable")), 0);
+                }
+              }, "getCurrentPosition");
+
+              geoTarget.watchPosition = markNative(function(successCb, errorCb, options) {
+                if (cfg.geoMode === "BLOCK" || hasSpoofedGeo()) {
+                  const vid = nextVirtualWatchId++;
+                  const entry = { native: false, timer: null, cleared: false, nativeId: null };
+                  watchRegistry.set(vid, entry);
+                  resolveSpoofedGeo(successCb, errorCb, entry);
+                  return vid;
+                }
+                if (typeof origWatch === "function") {
+                  const nativeId = origWatch.apply(this, arguments);
+                  const vid = nextVirtualWatchId++;
+                  watchRegistry.set(vid, { native: true, timer: null, cleared: false, nativeId: nativeId });
+                  return vid;
+                }
+                return nextVirtualWatchId++;
+              }, "watchPosition");
+
+              geoTarget.clearWatch = markNative(function(watchId) {
+                const entry = watchRegistry.get(watchId);
+                if (entry) {
+                  entry.cleared = true;
+                  watchRegistry.delete(watchId);
+                  if (entry.timer !== null) {
+                    try { win.clearTimeout(entry.timer); } catch (e) {}
+                  }
+                  if (entry.native && typeof origClear === "function") {
+                    return origClear.call(this, entry.nativeId);
+                  }
+                  return;
+                }
+                if (typeof origClear === "function") {
+                  return origClear.apply(this, arguments);
+                }
+              }, "clearWatch");
+            }
+
+            const permProto = (win.Permissions && win.Permissions.prototype)
+              ? win.Permissions.prototype
+              : (win.navigator && win.navigator.permissions ? win.navigator.permissions : null);
+            if (permProto && typeof permProto.query === "function") {
+              const origPermQuery = permProto.query;
+              const makePermStatus = (state) => ({
+                name: "geolocation",
+                state: state,
+                onchange: null,
+                addEventListener: function() {},
+                removeEventListener: function() {},
+                dispatchEvent: function() { return false; }
+              });
+              permProto.query = markNative(function(descriptor) {
+                try {
+                  if (descriptor && descriptor.name === "geolocation") {
+                    if (cfg.geoMode === "BLOCK") {
+                      return win.Promise.resolve(makePermStatus("denied"));
+                    }
+                    if (cfg.geoMode === "ALLOW" && hasSpoofedGeo()) {
+                      return win.Promise.resolve(makePermStatus("granted"));
+                    }
+                    if (hasSpoofedGeo()) {
+                      return win.Promise.resolve(makePermStatus(geoDecision || "prompt"));
+                    }
+                  }
+                } catch (e) {}
+                return origPermQuery.apply(this, arguments);
+              }, "query");
+            }
+
             // Propagate synchronously into dynamically created about:blank / srcdoc iframes
             if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype) {
               const cwDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, "contentWindow");
               if (cwDesc && cwDesc.get) {
                 Object.defineProperty(win.HTMLIFrameElement.prototype, "contentWindow", {
-                  get: function() {
+                  get: markNative(function() {
                     const subWin = cwDesc.get.call(this);
                     if (subWin) patchWindow(subWin);
                     return subWin;
-                  },
+                  }, "get contentWindow"),
+                  enumerable: cwDesc.enumerable,
                   configurable: true
                 });
               }
               const cdDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, "contentDocument");
               if (cdDesc && cdDesc.get) {
                 Object.defineProperty(win.HTMLIFrameElement.prototype, "contentDocument", {
-                  get: function() {
+                  get: markNative(function() {
                     const subDoc = cdDesc.get.call(this);
                     if (subDoc && subDoc.defaultView) patchWindow(subDoc.defaultView);
                     return subDoc;
-                  },
+                  }, "get contentDocument"),
+                  enumerable: cdDesc.enumerable,
                   configurable: true
                 });
               }
@@ -349,6 +837,26 @@
   }
 
   window.__vaultTabUpdateCfg = pushConfigUpdate;
+  window.addEventListener("__vaultTabGeoAsk", (ev) => {
+    try {
+      if (!ev || typeof ev.detail !== "string") return;
+      const req = JSON.parse(ev.detail);
+      const reply = (allowed) => {
+        try {
+          window.dispatchEvent(new CustomEvent("__vaultTabGeoAnswer", {
+            detail: JSON.stringify({ id: req.id, allowed: !!allowed })
+          }));
+        } catch (e) {}
+      };
+      browser.runtime
+        .sendNativeMessage("proxy_router_session", {
+          type: "requestGeoPermission",
+          origin: req.origin || ""
+        })
+        .then((response) => reply(!!(response && response.allowed)))
+        .catch(() => reply(false));
+    } catch (e) {}
+  });
   injectPageShield(initialSpoof);
 
   function extractCheckMyIpSnapshot() {

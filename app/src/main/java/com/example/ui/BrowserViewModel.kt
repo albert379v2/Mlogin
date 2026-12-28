@@ -903,7 +903,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 latest.timezoneOverride == profile.timezoneOverride &&
                 latest.devicePreset == profile.devicePreset &&
                 latest.antiFingerprint == profile.antiFingerprint &&
-                latest.blockWebRtc == profile.blockWebRtc
+                latest.blockWebRtc == profile.blockWebRtc &&
+                latest.geoMode == profile.geoMode &&
+                latest.geoLatitude == profile.geoLatitude &&
+                latest.geoLongitude == profile.geoLongitude
             val effective = if (sameConfig) latest else profile
             sessionHealthProfile = effective
 

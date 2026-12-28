@@ -181,5 +181,8 @@ data class NewTabProfileConfig(
     val isPinned: Boolean = false,
     val startUrl: String = "",
     val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
-    val saveHistory: Boolean = true
+    val saveHistory: Boolean = true,
+    val geoMode: GeolocationMode = GeolocationMode.PROMPT,
+    val geoLatitude: Double? = null,
+    val geoLongitude: Double? = null
 )

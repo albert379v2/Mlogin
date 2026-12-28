@@ -91,4 +91,65 @@ class ProxyAutodetectTest {
             )
         )
     }
+
+    @Test
+    fun applyPropagatesValidCoordinatesAndRejectsInvalidOnes() {
+        val valid = ProxyAutodetectRules.applyToForm(
+            currentTimezoneOverride = "",
+            currentLocale = ProfileLocale.ES_MX,
+            detected = DetectedProxyExit(
+                ip = "203.0.113.30",
+                country = "United States",
+                countryCode = "US",
+                city = "New York",
+                timezone = "America/New_York",
+                latitude = 40.7128,
+                longitude = -74.0060
+            )
+        )
+        assertEquals(40.7128, valid.latitude!!, 0.0001)
+        assertEquals(-74.0060, valid.longitude!!, 0.0001)
+        assertTrue(valid.message.contains("Coordenadas"))
+
+        val invalid = ProxyAutodetectRules.applyToForm(
+            currentTimezoneOverride = "",
+            currentLocale = ProfileLocale.ES_MX,
+            detected = DetectedProxyExit(
+                ip = "203.0.113.31",
+                country = "United States",
+                countryCode = "US",
+                city = "Nowhere",
+                timezone = "America/New_York",
+                latitude = 120.0,
+                longitude = -74.0060
+            )
+        )
+        assertNull(invalid.latitude)
+        assertNull(invalid.longitude)
+        assertFalse(invalid.message.contains("Coordenadas"))
+    }
+
+    @Test
+    fun geolocationRulesValidateAndFormat() {
+        val parsed = com.example.ui.components.GeolocationRules.parseCoordinates("40,7128", "-74.0060")
+        assertTrue(parsed.isSuccess)
+        assertEquals(40.7128, parsed.getOrThrow().first, 0.0001)
+        assertEquals(-74.0060, parsed.getOrThrow().second, 0.0001)
+
+        assertTrue(com.example.ui.components.GeolocationRules.parseCoordinates("95", "0").isFailure)
+        assertTrue(com.example.ui.components.GeolocationRules.parseCoordinates("10", "181").isFailure)
+        assertTrue(com.example.ui.components.GeolocationRules.parseCoordinates("abc", "0").isFailure)
+
+        assertEquals(
+            "Bloqueada",
+            com.example.ui.components.GeolocationRules.formatSummary(
+                com.example.data.GeolocationMode.BLOCK, 40.7128, -74.0060, hasProxy = true
+            )
+        )
+        assertTrue(
+            com.example.ui.components.GeolocationRules.formatSummary(
+                com.example.data.GeolocationMode.ALLOW, null, null, hasProxy = true
+            ).contains("GPS real")
+        )
+    }
 }

@@ -3,6 +3,17 @@ package com.example.data
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
+enum class GeolocationMode(val displayName: String) {
+    PROMPT("Preguntar"),
+    ALLOW("Permitir"),
+    BLOCK("Bloquear");
+
+    companion object {
+        fun fromString(value: String): GeolocationMode =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: PROMPT
+    }
+}
+
 @Entity(tableName = "tab_profiles")
 data class TabProfileEntity(
     @PrimaryKey val id: String,
@@ -43,7 +54,12 @@ data class TabProfileEntity(
     val note: String = "",
     val startUrl: String = "",
     val searchEngine: String = SearchEngine.DUCKDUCKGO.name,
-    val saveHistory: Boolean = true
+    val saveHistory: Boolean = true,
+    // Geolocalización por perfil (v12): modo PROMPT/ALLOW/BLOCK y
+    // coordenadas opcionales (desde la IP del proxy o manuales).
+    val geoMode: String = GeolocationMode.PROMPT.name,
+    val geoLatitude: Double? = null,
+    val geoLongitude: Double? = null
 ) {
     fun toProxyConfig(): ProxyConfig = ProxyConfig(
         type = ProxyType.fromString(proxyType),
@@ -58,6 +74,17 @@ data class TabProfileEntity(
     fun toProfileLocale(): ProfileLocale = ProfileLocale.fromCode(localeCode)
 
     fun toSearchEngine(): SearchEngine = SearchEngine.fromString(searchEngine)
+
+    fun toGeolocationMode(): GeolocationMode = GeolocationMode.fromString(geoMode)
+
+    val hasSpoofedGeo: Boolean
+        get() {
+            val lat = geoLatitude
+            val lon = geoLongitude
+            return lat != null && lon != null &&
+                lat.isFinite() && lon.isFinite() &&
+                lat in -90.0..90.0 && lon in -180.0..180.0
+        }
 
     fun resolvedUserAgent(): String {
         val preset = toDevicePreset()

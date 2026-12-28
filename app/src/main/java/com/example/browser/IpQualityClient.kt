@@ -110,7 +110,15 @@ object IpQualityClient {
             val sources: List<Pair<String, (String) -> DetectedProxyExit>> = listOf(
                 "ipwho.is" to { body ->
                     val snap = parseIpWhoJson(body, latencyMs = 0L)
-                    DetectedProxyExit(snap.ip, snap.country, snap.countryCode, snap.city, snap.timezone)
+                    DetectedProxyExit(
+                        ip = snap.ip,
+                        country = snap.country,
+                        countryCode = snap.countryCode,
+                        city = snap.city,
+                        timezone = snap.timezone,
+                        latitude = snap.latitude,
+                        longitude = snap.longitude
+                    )
                 },
                 "worker.freeipapi.app" to { body -> parseFreeIpApiJson(body) },
                 "ipapi.co" to { body -> parseIpApiCoJson(body) }
@@ -148,7 +156,13 @@ object IpQualityClient {
             Result.failure(Exception(msg, err))
         }
 
-    /** freeipapi worker shape: ipAddress/countryName/countryCode/cityName/timeZone. */
+    private fun JSONObject.optValidCoord(key: String, min: Double, max: Double): Double? {
+        if (!has(key) || isNull(key)) return null
+        val value = optDouble(key, Double.NaN)
+        return value.takeIf { it.isFinite() && it in min..max }
+    }
+
+    /** freeipapi worker shape: ipAddress/countryName/countryCode/cityName/timeZone/latitude/longitude. */
     private fun parseFreeIpApiJson(body: String): DetectedProxyExit {
         val json = JSONObject(body)
         val ip = json.optString("ipAddress").ifBlank { json.optString("ip") }.trim()
@@ -158,11 +172,13 @@ object IpQualityClient {
             country = json.optString("countryName").trim(),
             countryCode = json.optString("countryCode").trim(),
             city = json.optString("cityName").trim(),
-            timezone = json.optString("timeZone").trim()
+            timezone = json.optString("timeZone").trim(),
+            latitude = json.optValidCoord("latitude", -90.0, 90.0),
+            longitude = json.optValidCoord("longitude", -180.0, 180.0)
         )
     }
 
-    /** ipapi.co shape: ip/country_name/country_code/city/timezone. */
+    /** ipapi.co shape: ip/country_name/country_code/city/timezone/latitude/longitude. */
     private fun parseIpApiCoJson(body: String): DetectedProxyExit {
         val json = JSONObject(body)
         if (json.optBoolean("error", false)) {
@@ -177,7 +193,9 @@ object IpQualityClient {
             country = json.optString("country_name").trim(),
             countryCode = json.optString("country_code").trim(),
             city = json.optString("city").trim(),
-            timezone = json.optString("timezone").trim()
+            timezone = json.optString("timezone").trim(),
+            latitude = json.optValidCoord("latitude", -90.0, 90.0),
+            longitude = json.optValidCoord("longitude", -180.0, 180.0)
         )
     }
 
@@ -210,7 +228,9 @@ object IpQualityClient {
             isProxy = proxy,
             isMobile = null,
             latencyMs = latencyMs,
-            source = "ipwho.is"
+            source = "ipwho.is",
+            latitude = json.optValidCoord("latitude", -90.0, 90.0),
+            longitude = json.optValidCoord("longitude", -180.0, 180.0)
         )
     }
 
