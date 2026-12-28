@@ -28,6 +28,14 @@
       "match_about_blank": true,
       "run_at": "document_start",
       "all_frames": true,
+      "world": "MAIN",
+      "js": ["page_shield.js"]
+    },
+    {
+      "matches": ["<all_urls>"],
+      "match_about_blank": true,
+      "run_at": "document_start",
+      "all_frames": true,
       "js": ["content_probe.js"]
     }
   ]

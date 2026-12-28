@@ -114,16 +114,21 @@ async function syncPreSpoofContentScript() {
   const json = JSON.stringify(activeSpoof);
   if (json === lastPreSpoofJson && registeredPreSpoof) return;
   const seq = ++preSpoofSeq;
+  const code = `try { if (typeof window.__vaultTabPreSpoofSeq !== "number" || ${seq} >= window.__vaultTabPreSpoofSeq) { window.__vaultTabPreSpoofSeq = ${seq}; window.__vaultTabPreSpoof = ${json}; window.dispatchEvent(new CustomEvent("__vaultTabCfg", { detail: JSON.stringify(window.__vaultTabPreSpoof) })); } } catch (e) {}`;
+  const baseOpts = {
+    matches: ["<all_urls>"],
+    allFrames: true,
+    matchAboutBlank: true,
+    runAt: "document_start",
+    js: [{ code }]
+  };
   try {
-    const nextReg = await browser.contentScripts.register({
-      matches: ["<all_urls>"],
-      allFrames: true,
-      matchAboutBlank: true,
-      runAt: "document_start",
-      js: [{
-        code: `try { if (typeof window.__vaultTabPreSpoofSeq !== "number" || ${seq} >= window.__vaultTabPreSpoofSeq) { window.__vaultTabPreSpoofSeq = ${seq}; window.__vaultTabPreSpoof = ${json}; if (typeof window.__vaultTabUpdateCfg === "function") window.__vaultTabUpdateCfg(window.__vaultTabPreSpoof); } } catch (e) {}`
-      }]
-    });
+    let nextReg;
+    try {
+      nextReg = await browser.contentScripts.register(Object.assign({}, baseOpts, { world: "MAIN" }));
+    } catch (eWorld) {
+      nextReg = await browser.contentScripts.register(baseOpts);
+    }
     if (seq !== preSpoofSeq) {
       try { await nextReg.unregister(); } catch (e) {}
       return;
@@ -135,6 +140,13 @@ async function syncPreSpoofContentScript() {
       try { await prev.unregister(); } catch (e) {}
     }
   } catch (e) {}
+}
+
+function waitWithTimeout(promise, ms) {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((resolve) => setTimeout(resolve, ms))
+  ]);
 }
 
 syncWebRtcPrivacy();
@@ -257,7 +269,7 @@ function connectHostPort() {
       if (!msg) return;
       reconnectDelayMs = 500;
       if (msg.type === "syncState") {
-        Promise.resolve(applySyncedState(msg)).then(
+        waitWithTimeout(applySyncedState(msg), 1500).then(
           () => ackState(msg.rulesVersion),
           () => ackState(msg.rulesVersion)
         );
@@ -346,7 +358,7 @@ async function resolveContextIdOnce(requestDetails) {
       new Promise((resolve) => setTimeout(() => resolve(null), 1500))
     ]);
     if (res) {
-      Promise.resolve(applySyncedState(res)).then(
+      waitWithTimeout(applySyncedState(res), 1500).then(
         () => ackState(res.rulesVersion),
         () => ackState(res.rulesVersion)
       );
@@ -475,7 +487,13 @@ browser.proxy.onRequest.addListener(
     }
     if (!ctxId) {
       // Unattributed request: direct only when no profile wants a proxy.
-      return anyProxyRule() ? blockedProxyInfo("") : { type: "direct" };
+      if (anyProxyRule()) {
+        notifyProxyError(
+          "No se pudo atribuir la petición a una pestaña: se bloqueó para no exponer tu IP real."
+        );
+        return blockedProxyInfo("");
+      }
+      return { type: "direct" };
     }
     return buildProxyInfo(rulesByContext[ctxId], ctxId);
   },

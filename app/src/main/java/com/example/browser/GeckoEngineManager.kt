@@ -1259,7 +1259,8 @@ class GeckoEngineManager(
                 } else {
                     "Directo"
                 }
-                val (headline, explanation) = describeLoadError(error, hasProxy)
+                val blockedByExtension = proxyBridge.wasRecentlyBlockedByExtension()
+                val (headline, explanation) = describeLoadError(error, hasProxy, blockedByExtension)
                 val safeUri = escapeHtml(uri.orEmpty())
                 val safeProxy = escapeHtml(proxyInfoText)
                 val safeHeadline = escapeHtml(headline)

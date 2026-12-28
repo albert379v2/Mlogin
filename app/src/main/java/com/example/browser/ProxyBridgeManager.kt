@@ -152,6 +152,9 @@ class ProxyBridgeManager {
     private var extensionErrorMessage: String = ""
 
     @Volatile
+    private var lastSafetyBlockAtMs: Long = 0L
+
+    @Volatile
     private var incidentNotified: Boolean = false
 
     @Volatile
@@ -227,6 +230,11 @@ class ProxyBridgeManager {
     fun isExtensionFailed(): Boolean = synchronized(watchdogLock) { watchdog.isFailed }
 
     fun extensionFailureMessage(): String = extensionErrorMessage
+
+    fun wasRecentlyBlockedByExtension(windowMs: Long = 4_000L): Boolean {
+        val ts = lastSafetyBlockAtMs
+        return ts > 0L && (System.currentTimeMillis() - ts) in 0L..windowMs
+    }
 
     /** Pushes current rules and waits for their ack via [whenReady]. */
     fun requestSync() {
@@ -626,6 +634,9 @@ class ProxyBridgeManager {
                         "proxyError" -> {
                             val err = json.optString("message", "").trim()
                             if (err.isNotEmpty()) {
+                                if (err.contains("se bloqueó para no exponer", ignoreCase = true)) {
+                                    lastSafetyBlockAtMs = System.currentTimeMillis()
+                                }
                                 Log.w(TAG, err)
                                 onProxyError?.invoke(err)
                             }

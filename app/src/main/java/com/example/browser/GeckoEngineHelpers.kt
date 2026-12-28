@@ -24,8 +24,26 @@ internal fun normalizeInputToUrl(
     }
 }
 
-internal fun describeLoadError(error: WebRequestError, hasProxy: Boolean): Pair<String, String> {
+internal fun describeLoadError(
+    error: WebRequestError,
+    hasProxy: Boolean,
+    blockedByExtension: Boolean = false
+): Pair<String, String> {
+    if (blockedByExtension && (
+            error.code == WebRequestError.ERROR_CONNECTION_REFUSED ||
+                error.code == WebRequestError.ERROR_PROXY_CONNECTION_REFUSED
+            )
+    ) {
+        return "Petición bloqueada por seguridad" to
+            "La extensión detuvo esta conexión para no exponer tu IP real mientras sincronizaba o atribuía la pestaña. Pulsa Reintentar."
+    }
     return when (error.code) {
+        WebRequestError.ERROR_CONNECTION_REFUSED ->
+            "Conexión rechazada" to if (hasProxy) {
+                "El proxy o el sitio de destino rechazó la conexión (código 67). Algunos proxies de centro de datos bloquean ciertos sitios (como DuckDuckGo) o limitan conexiones simultáneas. Pulsa Reintentar o usa \"Probar proxy\"."
+            } else {
+                "El servidor rechazó la conexión (código 67)."
+            }
         WebRequestError.ERROR_PROXY_CONNECTION_REFUSED ->
             "Conexión rechazada por el proxy" to
                 "El servidor proxy no aceptó la conexión. Verifica el Host, el Puerto y que el proxy esté activo (o prueba si es SOCKS5 en vez de HTTP)."
