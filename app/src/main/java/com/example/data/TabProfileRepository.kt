@@ -138,6 +138,9 @@ class TabProfileRepository(
             geoMode = config.geoMode.name,
             geoLatitude = config.geoLatitude,
             geoLongitude = config.geoLongitude,
+            localeFromIp = config.localeFromIp,
+            geoSource = config.geoSource.name,
+            geoCityName = config.geoCityName.trim(),
             isOpen = isOpen,
             sortOrder = sortOrder,
             lastAccessedAt = System.currentTimeMillis()
@@ -320,6 +323,9 @@ class TabProfileRepository(
             geoMode = config.geoMode.name,
             geoLatitude = config.geoLatitude,
             geoLongitude = config.geoLongitude,
+            localeFromIp = config.localeFromIp,
+            geoSource = config.geoSource.name,
+            geoCityName = config.geoCityName.trim(),
             lastAccessedAt = System.currentTimeMillis()
         )
         if (rows == 0) return null

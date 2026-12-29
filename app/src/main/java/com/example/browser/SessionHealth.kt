@@ -98,15 +98,7 @@ object SessionHealthEvaluator {
     }
 
     fun recommendedLocaleForCountry(countryCode: String?): ProfileLocale? {
-        return when (countryCode?.trim()?.uppercase(Locale.US)) {
-            "US", "CA", "GB", "AU", "NZ", "IE" -> ProfileLocale.EN_US
-            "ES" -> ProfileLocale.ES_ES
-            "MX", "CO", "AR", "CL", "PE", "EC", "VE", "GT", "CR", "PA", "DO", "UY", "BO", "PY", "HN", "SV", "NI" ->
-                ProfileLocale.ES_MX
-            "BR", "PT" -> ProfileLocale.PT_BR
-            "FR", "BE", "LU", "MC" -> ProfileLocale.FR_FR
-            else -> null
-        }
+        return countryCode?.let { ProxyAutodetectRules.localeForCountry(it) }
     }
 
     fun isLocaleCompatibleWithCountry(localeCode: String, countryCode: String?): Boolean {
@@ -114,11 +106,31 @@ object SessionHealthEvaluator {
         if (cc.isEmpty()) return true
         val lang = localeCode.substringBefore('-').lowercase(Locale.US)
         return when (cc) {
-            "US", "CA", "GB", "AU", "NZ", "IE" -> lang == "en"
-            "ES", "MX", "CO", "AR", "CL", "PE", "EC", "VE", "GT", "CR", "PA", "DO", "UY", "BO", "PY", "HN", "SV", "NI" ->
+            "US", "GB", "AU", "NZ", "IE" -> lang == "en"
+            "CA" -> lang == "en" || lang == "fr"
+            "CH" -> lang in setOf("de", "fr", "it")
+            "ES", "MX", "CO", "AR", "CL", "PE", "EC", "VE", "GT", "CR", "PA", "DO", "UY", "BO", "PY", "HN", "SV", "NI", "CU", "PR" ->
                 lang == "es"
             "BR", "PT" -> lang == "pt"
-            "FR", "BE", "LU", "MC" -> lang == "fr"
+            "FR", "MC" -> lang == "fr"
+            "BE" -> lang == "fr" || lang == "nl"
+            "DE", "AT" -> lang == "de"
+            "IT" -> lang == "it"
+            "NL" -> lang == "nl"
+            "PL" -> lang == "pl"
+            "RO" -> lang == "ro"
+            "SE" -> lang == "sv"
+            "NO" -> lang == "nb" || lang == "no"
+            "DK" -> lang == "da"
+            "FI" -> lang == "fi"
+            "TR" -> lang == "tr"
+            "RU" -> lang == "ru"
+            "UA" -> lang == "uk"
+            "SA", "AE", "EG", "QA", "KW", "OM", "BH", "JO" -> lang == "ar"
+            "IN" -> lang == "hi" || lang == "en"
+            "JP" -> lang == "ja"
+            "KR" -> lang == "ko"
+            "CN", "TW", "HK" -> lang == "zh"
             else -> true
         }
     }

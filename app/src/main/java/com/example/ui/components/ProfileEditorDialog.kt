@@ -73,6 +73,7 @@ import com.example.browser.ProxyTestResult
 import com.example.browser.ProxyTester
 import com.example.data.DevicePreset
 import com.example.data.GeolocationMode
+import com.example.data.GeolocationSource
 import com.example.data.NewTabProfileConfig
 import com.example.data.ProfileLocale
 import com.example.data.ProfileOrganization
@@ -151,12 +152,17 @@ fun ProfileEditorDialog(
     var locale by remember(key) {
         mutableStateOf(tab?.toProfileLocale() ?: ProfileLocale.ES_ES)
     }
+    var localeFromIp by remember(key) { mutableStateOf(tab?.localeFromIp ?: false) }
     var timezoneOverride by remember(key) {
         mutableStateOf(tab?.timezoneOverride ?: "")
     }
     var geoMode by remember(key) {
         mutableStateOf(tab?.toGeolocationMode() ?: GeolocationMode.PROMPT)
     }
+    var geoSource by remember(key) {
+        mutableStateOf(tab?.toGeolocationSource() ?: GeolocationSource.IP_BASED)
+    }
+    var geoCityName by remember(key) { mutableStateOf(tab?.geoCityName ?: "") }
     var geoLatitude by remember(key) { mutableStateOf(tab?.geoLatitude) }
     var geoLongitude by remember(key) { mutableStateOf(tab?.geoLongitude) }
     var antiFingerprint by remember(key) {
@@ -190,6 +196,7 @@ fun ProfileEditorDialog(
     var showProxyBankPicker by remember(key) { mutableStateOf(false) }
     var showTimezonePicker by remember(key) { mutableStateOf(false) }
     var showGeolocationPicker by remember(key) { mutableStateOf(false) }
+    var showLanguagePicker by remember(key) { mutableStateOf(false) }
     var bankFeedback by remember(key) { mutableStateOf<String?>(null) }
     var autodetectTrigger by remember(key) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -237,6 +244,7 @@ fun ProfileEditorDialog(
                 devicePreset = devicePreset,
                 customUserAgent = customUa,
                 locale = locale,
+                localeFromIp = localeFromIp,
                 timezoneOverride = timezoneOverride.trim(),
                 antiFingerprint = antiFingerprint,
                 blockWebRtc = blockWebRtc,
@@ -251,6 +259,8 @@ fun ProfileEditorDialog(
                 searchEngine = searchEngine,
                 saveHistory = saveHistory,
                 geoMode = geoMode,
+                geoSource = geoSource,
+                geoCityName = geoCityName.trim(),
                 geoLatitude = geoLatitude?.takeIf { GeolocationRules.hasValidCoordinates(it, geoLongitude) },
                 geoLongitude = geoLongitude?.takeIf { GeolocationRules.hasValidCoordinates(geoLatitude, it) }
             )
@@ -402,7 +412,7 @@ fun ProfileEditorDialog(
                                     } else {
                                         TimezoneCatalog.formatSummary(timezoneOverride)
                                     },
-                                    locale.code
+                                    if (localeFromIp) "IP (${locale.code})" else locale.code
                                 ).joinToString(" · "),
                                 onClick = { section = EditorSection.PROXY }
                             )
@@ -965,9 +975,12 @@ fun ProfileEditorDialog(
                                         )
                                         timezoneOverride = update.timezoneOverride
                                         locale = update.locale
-                                        if (update.latitude != null && update.longitude != null) {
+                                        if (geoSource == GeolocationSource.IP_BASED &&
+                                            update.latitude != null && update.longitude != null
+                                        ) {
                                             geoLatitude = update.latitude
                                             geoLongitude = update.longitude
+                                            geoCityName = update.cityName
                                         }
                                         update.message
                                     }
@@ -1039,20 +1052,25 @@ fun ProfileEditorDialog(
                                             detected = detected
                                         )
                                         timezoneOverride = update.timezoneOverride
-                                        locale = update.locale
-                                        if (update.latitude != null && update.longitude != null) {
+                                        if (localeFromIp) {
+                                            locale = update.locale
+                                        }
+                                        if (geoSource == GeolocationSource.IP_BASED &&
+                                            update.latitude != null && update.longitude != null
+                                        ) {
                                             geoLatitude = update.latitude
                                             geoLongitude = update.longitude
+                                            geoCityName = update.cityName
                                         }
                                         update.message
                                     }
                                 )
                             }
                             SummaryRow(
-                                title = "Idioma",
-                                value = "${locale.displayLabel} (${locale.code}) · " +
-                                    "se cambia en Navegador",
-                                onClick = { section = EditorSection.BROWSER }
+                                title = "Idiomas",
+                                value = LanguageRules.formatSummary(locale, localeFromIp),
+                                onClick = { showLanguagePicker = true },
+                                modifier = Modifier.testTag("profile_language_row_proxy")
                             )
                             // Estado honesto de solo lectura, sin fingir
                             // ajustes que Gecko no ofrece por perfil.
@@ -1078,7 +1096,9 @@ fun ProfileEditorDialog(
                                     mode = geoMode,
                                     lat = geoLatitude,
                                     lon = geoLongitude,
-                                    hasProxy = proxyType != ProxyType.DIRECT
+                                    hasProxy = proxyType != ProxyType.DIRECT,
+                                    source = geoSource,
+                                    cityName = geoCityName
                                 ),
                                 onClick = { showGeolocationPicker = true },
                                 modifier = Modifier.testTag("profile_geolocation_row")
@@ -1086,12 +1106,16 @@ fun ProfileEditorDialog(
                             if (showGeolocationPicker) {
                                 GeolocationPickerSheet(
                                     currentMode = geoMode,
+                                    currentSource = geoSource,
+                                    currentCityName = geoCityName,
                                     currentLatitude = geoLatitude,
                                     currentLongitude = geoLongitude,
                                     proxyConfig = currentProxyOrNull(),
                                     onDismiss = { showGeolocationPicker = false },
-                                    onUpdateGeo = { mode, lat, lon ->
+                                    onSaveGeo = { mode, source, cityName, lat, lon ->
                                         geoMode = mode
+                                        geoSource = source
+                                        geoCityName = cityName
                                         geoLatitude = lat
                                         geoLongitude = lon
                                     },
@@ -1102,10 +1126,13 @@ fun ProfileEditorDialog(
                                             detected = detected
                                         )
                                         timezoneOverride = update.timezoneOverride
-                                        locale = update.locale
+                                        if (localeFromIp) {
+                                            locale = update.locale
+                                        }
                                         if (update.latitude != null && update.longitude != null) {
                                             geoLatitude = update.latitude
                                             geoLongitude = update.longitude
+                                            geoCityName = update.cityName
                                         }
                                         update.message
                                     }
@@ -1289,35 +1316,12 @@ fun ProfileEditorDialog(
                                     )
                                 }
                             }
-                            Text(
-                                "Idioma y cabecera Accept-Language",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = SlateTextPrimary
+                            SummaryRow(
+                                title = "Idiomas",
+                                value = LanguageRules.formatSummary(locale, localeFromIp),
+                                onClick = { showLanguagePicker = true },
+                                modifier = Modifier.testTag("profile_language_row_browser")
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                ProfileLocale.entries.forEach { loc ->
-                                    FilterChip(
-                                        selected = locale == loc,
-                                        onClick = { locale = loc },
-                                        label = {
-                                            Text(
-                                                loc.code,
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            containerColor = HighestContainer,
-                                            labelColor = SlateTextSecondary,
-                                            selectedContainerColor =
-                                                ChromeBlue.copy(alpha = 0.2f),
-                                            selectedLabelColor = ChromeBlue
-                                        )
-                                    )
-                                }
-                            }
                             HorizontalDivider(color = HairlineBorder.copy(alpha = 0.7f))
                             EditorToggleRow(
                                 title = "Modo incógnito",
@@ -1431,6 +1435,35 @@ fun ProfileEditorDialog(
                 ) {
                     Text(if (isCreate) "Crear e iniciar" else "Guardar")
                 }
+            }
+            if (showLanguagePicker) {
+                LanguagePickerSheet(
+                    currentLocale = locale,
+                    currentFromIp = localeFromIp,
+                    proxyConfig = currentProxyOrNull(),
+                    onDismiss = { showLanguagePicker = false },
+                    onSave = { pickedLocale, fromIp ->
+                        locale = pickedLocale
+                        localeFromIp = fromIp
+                    },
+                    onDetectedFromIp = { detected ->
+                        val update = ProxyAutodetectRules.applyToForm(
+                            currentTimezoneOverride = timezoneOverride,
+                            currentLocale = locale,
+                            detected = detected
+                        )
+                        timezoneOverride = update.timezoneOverride
+                        if (geoSource == GeolocationSource.IP_BASED &&
+                            update.latitude != null && update.longitude != null
+                        ) {
+                            geoLatitude = update.latitude
+                            geoLongitude = update.longitude
+                            geoCityName = update.cityName
+                        }
+                        val suggested = if (update.localeSuggested) update.locale else null
+                        suggested to update.message
+                    }
+                )
             }
         }
     }

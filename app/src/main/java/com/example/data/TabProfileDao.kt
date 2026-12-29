@@ -89,6 +89,8 @@ interface TabProfileDao {
             "saveHistory = :saveHistory, " +
             "geoMode = :geoMode, geoLatitude = :geoLatitude, " +
             "geoLongitude = :geoLongitude, " +
+            "localeFromIp = :localeFromIp, geoSource = :geoSource, " +
+            "geoCityName = :geoCityName, " +
             "lastAccessedAt = :lastAccessedAt WHERE id = :id"
     )
     suspend fun updateFullTabConfiguration(
@@ -118,6 +120,9 @@ interface TabProfileDao {
         geoMode: String,
         geoLatitude: Double?,
         geoLongitude: Double?,
+        localeFromIp: Boolean = false,
+        geoSource: String = GeolocationSource.IP_BASED.name,
+        geoCityName: String = "",
         lastAccessedAt: Long
     ): Int
 

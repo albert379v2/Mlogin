@@ -150,9 +150,34 @@ enum class DevicePreset(
 enum class ProfileLocale(val code: String, val acceptLanguageHeader: String, val displayLabel: String) {
     ES_ES("es-ES", "es-ES,es;q=0.9,en;q=0.8", "Español (ES)"),
     ES_MX("es-MX", "es-MX,es;q=0.9,en;q=0.8", "Español (MX)"),
+    ES_AR("es-AR", "es-AR,es;q=0.9,en;q=0.8", "Español (AR)"),
+    ES_CO("es-CO", "es-CO,es;q=0.9,en;q=0.8", "Español (CO)"),
     EN_US("en-US", "en-US,en;q=0.9", "English (US)"),
+    EN_GB("en-GB", "en-GB,en;q=0.9", "English (UK)"),
+    EN_CA("en-CA", "en-CA,en;q=0.9,fr-CA;q=0.7", "English (CA)"),
+    EN_AU("en-AU", "en-AU,en;q=0.9", "English (AU)"),
     PT_BR("pt-BR", "pt-BR,pt;q=0.9,en;q=0.8", "Português (BR)"),
-    FR_FR("fr-FR", "fr-FR,fr;q=0.9,en;q=0.8", "Français (FR)");
+    PT_PT("pt-PT", "pt-PT,pt;q=0.9,en;q=0.8", "Português (PT)"),
+    FR_FR("fr-FR", "fr-FR,fr;q=0.9,en;q=0.8", "Français (FR)"),
+    FR_CA("fr-CA", "fr-CA,fr;q=0.9,en;q=0.8", "Français (CA)"),
+    DE_DE("de-DE", "de-DE,de;q=0.9,en;q=0.8", "Deutsch (DE)"),
+    IT_IT("it-IT", "it-IT,it;q=0.9,en;q=0.8", "Italiano (IT)"),
+    NL_NL("nl-NL", "nl-NL,nl;q=0.9,en;q=0.8", "Nederlands (NL)"),
+    PL_PL("pl-PL", "pl-PL,pl;q=0.9,en;q=0.8", "Polski (PL)"),
+    RO_RO("ro-RO", "ro-RO,ro;q=0.9,en;q=0.8", "Română (RO)"),
+    SV_SE("sv-SE", "sv-SE,sv;q=0.9,en;q=0.8", "Svenska (SE)"),
+    NO_NO("nb-NO", "nb-NO,nb;q=0.9,no;q=0.8,en;q=0.7", "Norsk (NO)"),
+    DA_DK("da-DK", "da-DK,da;q=0.9,en;q=0.8", "Dansk (DK)"),
+    FI_FI("fi-FI", "fi-FI,fi;q=0.9,en;q=0.8", "Suomi (FI)"),
+    TR_TR("tr-TR", "tr-TR,tr;q=0.9,en;q=0.8", "Türkçe (TR)"),
+    RU_RU("ru-RU", "ru-RU,ru;q=0.9,en;q=0.8", "Русский (RU)"),
+    UK_UA("uk-UA", "uk-UA,uk;q=0.9,en;q=0.8", "Українська (UA)"),
+    AR_SA("ar-SA", "ar-SA,ar;q=0.9,en;q=0.8", "العربية (SA)"),
+    HI_IN("hi-IN", "hi-IN,hi;q=0.9,en;q=0.8", "हिन्दी (IN)"),
+    JA_JP("ja-JP", "ja-JP,ja;q=0.9,en;q=0.8", "日本語 (JP)"),
+    KO_KR("ko-KR", "ko-KR,ko;q=0.9,en;q=0.8", "한국어 (KR)"),
+    ZH_CN("zh-CN", "zh-CN,zh;q=0.9,en;q=0.8", "中文 (CN)"),
+    ZH_TW("zh-TW", "zh-TW,zh;q=0.9,en;q=0.8", "中文 (TW)");
 
     companion object {
         fun fromCode(code: String): ProfileLocale =
@@ -167,6 +192,7 @@ data class NewTabProfileConfig(
     val devicePreset: DevicePreset = DevicePreset.POCO_F3,
     val customUserAgent: String = "",
     val locale: ProfileLocale = ProfileLocale.ES_ES,
+    val localeFromIp: Boolean = false,
     val timezoneOverride: String = "",
     val antiFingerprint: Boolean = true,
     val blockWebRtc: Boolean = true,
@@ -183,6 +209,8 @@ data class NewTabProfileConfig(
     val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
     val saveHistory: Boolean = true,
     val geoMode: GeolocationMode = GeolocationMode.PROMPT,
+    val geoSource: GeolocationSource = GeolocationSource.IP_BASED,
+    val geoCityName: String = "",
     val geoLatitude: Double? = null,
     val geoLongitude: Double? = null
 )

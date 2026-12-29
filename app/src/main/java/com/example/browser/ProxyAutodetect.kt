@@ -38,7 +38,8 @@ data class AutodetectFormUpdate(
     val localeSuggested: Boolean,
     val message: String,
     val latitude: Double? = null,
-    val longitude: Double? = null
+    val longitude: Double? = null,
+    val cityName: String = ""
 )
 
 object ProxyAutodetectRules {
@@ -52,19 +53,42 @@ object ProxyAutodetectRules {
 
     /**
      * Suggested profile locale for an exit country, limited to the locales
-     * the profile form offers. Ambiguous or unmapped countries return null
-     * so the form keeps whatever the user had selected.
+     * the profile form offers. Ambiguous (e.g. CH, CA) or unmapped countries
+     * return null so the form keeps whatever the user had selected.
      */
     fun localeForCountry(countryCode: String): ProfileLocale? =
         when (countryCode.trim().uppercase()) {
-            "US", "GB", "AU", "NZ", "IE" -> ProfileLocale.EN_US
+            "US", "NZ", "IE" -> ProfileLocale.EN_US
+            "GB" -> ProfileLocale.EN_GB
+            "AU" -> ProfileLocale.EN_AU
             "MX" -> ProfileLocale.ES_MX
             "ES" -> ProfileLocale.ES_ES
+            "AR" -> ProfileLocale.ES_AR
+            "CO" -> ProfileLocale.ES_CO
             // Spanish-speaking Latin America: closest offered locale.
-            "AR", "BO", "CL", "CO", "CR", "CU", "DO", "EC", "GT", "HN",
+            "BO", "CL", "CR", "CU", "DO", "EC", "GT", "HN",
             "NI", "PA", "PE", "PR", "PY", "SV", "UY", "VE" -> ProfileLocale.ES_MX
-            "BR", "PT" -> ProfileLocale.PT_BR
-            "FR" -> ProfileLocale.FR_FR
+            "BR" -> ProfileLocale.PT_BR
+            "PT" -> ProfileLocale.PT_PT
+            "FR", "MC" -> ProfileLocale.FR_FR
+            "DE", "AT" -> ProfileLocale.DE_DE
+            "IT" -> ProfileLocale.IT_IT
+            "NL" -> ProfileLocale.NL_NL
+            "PL" -> ProfileLocale.PL_PL
+            "RO" -> ProfileLocale.RO_RO
+            "SE" -> ProfileLocale.SV_SE
+            "NO" -> ProfileLocale.NO_NO
+            "DK" -> ProfileLocale.DA_DK
+            "FI" -> ProfileLocale.FI_FI
+            "TR" -> ProfileLocale.TR_TR
+            "RU" -> ProfileLocale.RU_RU
+            "UA" -> ProfileLocale.UK_UA
+            "SA", "AE", "EG", "QA", "KW", "OM", "BH", "JO" -> ProfileLocale.AR_SA
+            "IN" -> ProfileLocale.HI_IN
+            "JP" -> ProfileLocale.JA_JP
+            "KR" -> ProfileLocale.KO_KR
+            "CN" -> ProfileLocale.ZH_CN
+            "TW", "HK" -> ProfileLocale.ZH_TW
             else -> null
         }
 
@@ -81,6 +105,9 @@ object ProxyAutodetectRules {
     ): AutodetectFormUpdate {
         val suggestedLocale = localeForCountry(detected.countryCode)
         val newTimezone = detected.timezone.ifBlank { currentTimezoneOverride }
+        val cityLabel = listOf(detected.city, detected.countryCode)
+            .filter { it.isNotBlank() }
+            .joinToString(", ")
         val message = buildString {
             append("Detectado desde el proxy: ")
             append(detected.summaryLabel().ifBlank { "salida sin datos de ubicación" })
@@ -104,7 +131,8 @@ object ProxyAutodetectRules {
             localeSuggested = suggestedLocale != null,
             message = message,
             latitude = if (detected.hasCoordinates) detected.latitude else null,
-            longitude = if (detected.hasCoordinates) detected.longitude else null
+            longitude = if (detected.hasCoordinates) detected.longitude else null,
+            cityName = if (detected.hasCoordinates) cityLabel else ""
         )
     }
 }

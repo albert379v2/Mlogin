@@ -61,7 +61,7 @@ object DatabaseErrorRules {
         ProfileSessionEntity::class,
         ProfileTemplateEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = true
 )
 abstract class BrowserDatabase : RoomDatabase() {
@@ -278,12 +278,28 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Idioma "Basado en IP" + fuente y ciudad de geolocalización.
+                // Defaults preservan comportamiento previo de los perfiles v12.
+                db.execSQL(
+                    "ALTER TABLE tab_profiles ADD COLUMN localeFromIp INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE tab_profiles ADD COLUMN geoSource TEXT NOT NULL DEFAULT 'IP_BASED'"
+                )
+                db.execSQL(
+                    "ALTER TABLE tab_profiles ADD COLUMN geoCityName TEXT NOT NULL DEFAULT ''"
+                )
+            }
+        }
+
         /** Todas las migraciones conocidas, en orden. Sin fallback destructivo. */
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
             MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
             MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-            MIGRATION_11_12
+            MIGRATION_11_12, MIGRATION_12_13
         )
 
         @Volatile

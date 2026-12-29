@@ -16,11 +16,15 @@ class ProxyAutodetectTest {
     @Test
     fun localeMappingForClearCountries() {
         assertEquals(ProfileLocale.EN_US, ProxyAutodetectRules.localeForCountry("US"))
+        assertEquals(ProfileLocale.EN_GB, ProxyAutodetectRules.localeForCountry("GB"))
         assertEquals(ProfileLocale.ES_MX, ProxyAutodetectRules.localeForCountry("MX"))
         assertEquals(ProfileLocale.ES_ES, ProxyAutodetectRules.localeForCountry("es"))
+        assertEquals(ProfileLocale.ES_CO, ProxyAutodetectRules.localeForCountry("CO"))
         assertEquals(ProfileLocale.PT_BR, ProxyAutodetectRules.localeForCountry("BR"))
         assertEquals(ProfileLocale.FR_FR, ProxyAutodetectRules.localeForCountry("FR"))
-        assertEquals(ProfileLocale.ES_MX, ProxyAutodetectRules.localeForCountry("CO"))
+        assertEquals(ProfileLocale.DE_DE, ProxyAutodetectRules.localeForCountry("DE"))
+        assertEquals(ProfileLocale.IT_IT, ProxyAutodetectRules.localeForCountry("IT"))
+        assertEquals(ProfileLocale.JA_JP, ProxyAutodetectRules.localeForCountry("JP"))
     }
 
     @Test
@@ -28,7 +32,7 @@ class ProxyAutodetectTest {
         assertNull(ProxyAutodetectRules.localeForCountry("CH"))
         assertNull(ProxyAutodetectRules.localeForCountry("CA"))
         assertNull(ProxyAutodetectRules.localeForCountry(""))
-        assertNull(ProxyAutodetectRules.localeForCountry("JP"))
+        assertNull(ProxyAutodetectRules.localeForCountry("ZZ"))
     }
 
     @Test
@@ -109,6 +113,7 @@ class ProxyAutodetectTest {
         )
         assertEquals(40.7128, valid.latitude!!, 0.0001)
         assertEquals(-74.0060, valid.longitude!!, 0.0001)
+        assertEquals("New York, US", valid.cityName)
         assertTrue(valid.message.contains("Coordenadas"))
 
         val invalid = ProxyAutodetectRules.applyToForm(
@@ -150,6 +155,27 @@ class ProxyAutodetectTest {
             com.example.ui.components.GeolocationRules.formatSummary(
                 com.example.data.GeolocationMode.ALLOW, null, null, hasProxy = true
             ).contains("GPS real")
+        )
+
+        assertTrue(
+            com.example.ui.components.GeolocationRules.formatSummary(
+                com.example.data.GeolocationMode.PROMPT,
+                null,
+                null,
+                hasProxy = true,
+                source = com.example.data.GeolocationSource.IP_BASED
+            ).contains("basada en IP")
+        )
+        assertEquals(
+            "Permitir · Madrid, ES",
+            com.example.ui.components.GeolocationRules.formatSummary(
+                com.example.data.GeolocationMode.ALLOW,
+                40.4168,
+                -3.7038,
+                hasProxy = true,
+                source = com.example.data.GeolocationSource.LOCATION,
+                cityName = "Madrid, ES"
+            )
         )
     }
 }

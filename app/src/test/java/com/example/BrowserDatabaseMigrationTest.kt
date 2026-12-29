@@ -74,7 +74,7 @@ class BrowserDatabaseMigrationTest {
     fun migrationsCoverKnownVersionsContiguously() {
         val jumps = BrowserDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
         assertEquals(
-            listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11, 11 to 12),
+            listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11, 11 to 12, 12 to 13),
             jumps
         )
     }
@@ -134,6 +134,10 @@ class BrowserDatabaseMigrationTest {
             assertEquals("PROMPT", profile.geoMode)
             assertEquals(null, profile.geoLatitude)
             assertEquals(null, profile.geoLongitude)
+            // v12 -> v13: defaults de idioma por IP y fuente/ciudad geo.
+            assertEquals(false, profile.localeFromIp)
+            assertEquals("IP_BASED", profile.geoSource)
+            assertEquals("", profile.geoCityName)
             db.tabProfileDao().updateFullTabConfiguration(
                 id = profile.id,
                 label = profile.label,
@@ -161,12 +165,18 @@ class BrowserDatabaseMigrationTest {
                 geoMode = "ALLOW",
                 geoLatitude = 40.7128,
                 geoLongitude = -74.0060,
+                localeFromIp = true,
+                geoSource = "LOCATION",
+                geoCityName = "New York, US",
                 lastAccessedAt = profile.lastAccessedAt
             )
             val updated = db.tabProfileDao().getProfileById("tab-1")!!
             assertEquals("ALLOW", updated.geoMode)
             assertEquals(40.7128, updated.geoLatitude!!, 0.0001)
             assertEquals(-74.0060, updated.geoLongitude!!, 0.0001)
+            assertEquals(true, updated.localeFromIp)
+            assertEquals("LOCATION", updated.geoSource)
+            assertEquals("New York, US", updated.geoCityName)
             assertTrue(updated.hasSpoofedGeo)
         } finally {
             db.close()

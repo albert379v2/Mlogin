@@ -900,11 +900,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 latest.proxyUsername == profile.proxyUsername &&
                 latest.proxyPassword == profile.proxyPassword &&
                 latest.localeCode == profile.localeCode &&
+                latest.localeFromIp == profile.localeFromIp &&
                 latest.timezoneOverride == profile.timezoneOverride &&
                 latest.devicePreset == profile.devicePreset &&
                 latest.antiFingerprint == profile.antiFingerprint &&
                 latest.blockWebRtc == profile.blockWebRtc &&
                 latest.geoMode == profile.geoMode &&
+                latest.geoSource == profile.geoSource &&
+                latest.geoCityName == profile.geoCityName &&
                 latest.geoLatitude == profile.geoLatitude &&
                 latest.geoLongitude == profile.geoLongitude
             val effective = if (sameConfig) latest else profile

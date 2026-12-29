@@ -14,6 +14,17 @@ enum class GeolocationMode(val displayName: String) {
     }
 }
 
+enum class GeolocationSource(val displayName: String) {
+    IP_BASED("Basada en IP"),
+    CUSTOM("Manual"),
+    LOCATION("Ubicación");
+
+    companion object {
+        fun fromString(value: String): GeolocationSource =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: IP_BASED
+    }
+}
+
 @Entity(tableName = "tab_profiles")
 data class TabProfileEntity(
     @PrimaryKey val id: String,
@@ -59,7 +70,11 @@ data class TabProfileEntity(
     // coordenadas opcionales (desde la IP del proxy o manuales).
     val geoMode: String = GeolocationMode.PROMPT.name,
     val geoLatitude: Double? = null,
-    val geoLongitude: Double? = null
+    val geoLongitude: Double? = null,
+    // v13: modo "Basado en IP" para idioma + fuente y ciudad de geolocalización.
+    val localeFromIp: Boolean = false,
+    val geoSource: String = GeolocationSource.IP_BASED.name,
+    val geoCityName: String = ""
 ) {
     fun toProxyConfig(): ProxyConfig = ProxyConfig(
         type = ProxyType.fromString(proxyType),
@@ -76,6 +91,8 @@ data class TabProfileEntity(
     fun toSearchEngine(): SearchEngine = SearchEngine.fromString(searchEngine)
 
     fun toGeolocationMode(): GeolocationMode = GeolocationMode.fromString(geoMode)
+
+    fun toGeolocationSource(): GeolocationSource = GeolocationSource.fromString(geoSource)
 
     val hasSpoofedGeo: Boolean
         get() {

@@ -8,23 +8,30 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -44,10 +51,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.browser.DetectedProxyExit
 import com.example.browser.IpQualityClient
 import com.example.data.GeolocationMode
+import com.example.data.GeolocationSource
 import com.example.data.ProxyConfig
 import com.example.data.ProxyType
 import com.example.ui.theme.AmberProxy
@@ -90,38 +99,73 @@ object GeolocationRules {
         mode: GeolocationMode,
         lat: Double?,
         lon: Double?,
-        hasProxy: Boolean
+        hasProxy: Boolean,
+        source: GeolocationSource = GeolocationSource.IP_BASED,
+        cityName: String = ""
     ): String {
         val coordsOk = hasValidCoordinates(lat, lon)
+        val place = cityName.trim()
         return when (mode) {
             GeolocationMode.BLOCK -> "Bloqueada"
-            GeolocationMode.ALLOW -> if (coordsOk) {
-                "Permitir · ${formatCoordinates(lat!!, lon!!)}"
-            } else if (hasProxy) {
-                "Permitir · sin coordenadas (usará GPS real)"
-            } else {
-                "Permitir · GPS del dispositivo"
+            GeolocationMode.ALLOW -> when {
+                source == GeolocationSource.IP_BASED && coordsOk -> {
+                    if (place.isNotEmpty()) {
+                        "Basada en IP · $place"
+                    } else {
+                        "Basada en IP · ${formatCoordinates(lat!!, lon!!)}"
+                    }
+                }
+                source == GeolocationSource.IP_BASED && hasProxy ->
+                    "Basada en IP · sin coords (usará GPS real)"
+                source == GeolocationSource.IP_BASED ->
+                    "Permitir · GPS del dispositivo"
+                source == GeolocationSource.LOCATION && place.isNotEmpty() ->
+                    "Permitir · $place"
+                coordsOk ->
+                    "Permitir · ${formatCoordinates(lat!!, lon!!)}"
+                hasProxy ->
+                    "Permitir · sin coordenadas (usará GPS real)"
+                else ->
+                    "Permitir · GPS del dispositivo"
             }
-            GeolocationMode.PROMPT -> if (coordsOk) {
-                "Preguntar · ${formatCoordinates(lat!!, lon!!)}"
-            } else {
-                "Preguntar por sitio"
+            GeolocationMode.PROMPT -> when {
+                source == GeolocationSource.IP_BASED && coordsOk -> {
+                    if (place.isNotEmpty()) {
+                        "Basada en IP · $place"
+                    } else {
+                        "Basada en IP · ${formatCoordinates(lat!!, lon!!)}"
+                    }
+                }
+                source == GeolocationSource.IP_BASED && hasProxy ->
+                    "Geolocalización basada en IP"
+                source == GeolocationSource.LOCATION && place.isNotEmpty() ->
+                    "Preguntar · $place"
+                coordsOk ->
+                    "Preguntar · ${formatCoordinates(lat!!, lon!!)}"
+                else ->
+                    "Preguntar por sitio"
             }
         }
     }
 }
 
-private enum class GeoSourceMode { IP_BASED, MANUAL }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GeolocationPickerSheet(
     currentMode: GeolocationMode,
+    currentSource: GeolocationSource,
+    currentCityName: String,
     currentLatitude: Double?,
     currentLongitude: Double?,
     proxyConfig: ProxyConfig?,
     onDismiss: () -> Unit,
-    onUpdateGeo: (mode: GeolocationMode, lat: Double?, lon: Double?) -> Unit,
+    onSaveGeo: (
+        mode: GeolocationMode,
+        source: GeolocationSource,
+        cityName: String,
+        lat: Double?,
+        lon: Double?
+    ) -> Unit,
     onDetectedFromIp: (DetectedProxyExit) -> String
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -129,10 +173,12 @@ fun GeolocationPickerSheet(
     val hasValidProxy = proxyConfig != null &&
         proxyConfig.type != ProxyType.DIRECT &&
         proxyConfig.isConfigured
-    val hasCoords = GeolocationRules.hasValidCoordinates(currentLatitude, currentLongitude)
 
     var selectedMode by remember { mutableStateOf(currentMode) }
-    var sourceMode by remember { mutableStateOf(GeoSourceMode.IP_BASED) }
+    var selectedSource by remember { mutableStateOf(currentSource) }
+    var selectedCityName by remember { mutableStateOf(currentCityName) }
+    var selectedLat by remember { mutableStateOf(currentLatitude) }
+    var selectedLon by remember { mutableStateOf(currentLongitude) }
     var latText by remember {
         mutableStateOf(
             if (currentLatitude != null && currentLatitude.isFinite()) {
@@ -151,9 +197,42 @@ fun GeolocationPickerSheet(
             }
         )
     }
+    var citySearch by remember { mutableStateOf("") }
     var detecting by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var feedbackOk by remember { mutableStateOf(false) }
+
+    val hasCoords = GeolocationRules.hasValidCoordinates(selectedLat, selectedLon)
+    val filteredCities = remember(citySearch) { CityLocationCatalog.filter(citySearch) }
+
+    fun saveAndClose() {
+        if (selectedMode != GeolocationMode.BLOCK && selectedSource == GeolocationSource.CUSTOM) {
+            if (latText.isNotBlank() || lonText.isNotBlank()) {
+                val parsed = GeolocationRules.parseCoordinates(latText, lonText)
+                if (parsed.isFailure) {
+                    feedbackOk = false
+                    feedback = parsed.exceptionOrNull()?.message ?: "Coordenadas inválidas."
+                    return
+                }
+                val (lat, lon) = parsed.getOrThrow()
+                selectedLat = lat
+                selectedLon = lon
+                selectedCityName = ""
+            } else {
+                selectedLat = null
+                selectedLon = null
+                selectedCityName = ""
+            }
+        }
+        onSaveGeo(
+            selectedMode,
+            selectedSource,
+            selectedCityName.trim(),
+            selectedLat?.takeIf { GeolocationRules.hasValidCoordinates(it, selectedLon) },
+            selectedLon?.takeIf { GeolocationRules.hasValidCoordinates(selectedLat, it) }
+        )
+        onDismiss()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -164,7 +243,13 @@ fun GeolocationPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .then(
+                    if (selectedSource == GeolocationSource.LOCATION && selectedMode != GeolocationMode.BLOCK) {
+                        Modifier
+                    } else {
+                        Modifier.verticalScroll(rememberScrollState())
+                    }
+                )
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -175,7 +260,7 @@ fun GeolocationPickerSheet(
                 color = SlateTextPrimary
             )
             Text(
-                text = "Controla si los sitios pueden leer la ubicación y si deben recibir las coordenadas de tu proxy o unas manuales.",
+                text = "Configura la ubicación que verán los sitios web. Ajústala a tu proxy, ingresa coordenadas o elige una ciudad.",
                 style = MaterialTheme.typography.bodySmall,
                 color = SlateTextSecondary
             )
@@ -203,7 +288,6 @@ fun GeolocationPickerSheet(
                                 .clickable {
                                     selectedMode = modeOption
                                     feedback = null
-                                    onUpdateGeo(modeOption, currentLatitude, currentLongitude)
                                 }
                                 .testTag("geo_mode_${modeOption.name.lowercase()}")
                         ) {
@@ -247,7 +331,55 @@ fun GeolocationPickerSheet(
                     }
                 }
             } else {
-                if (hasValidProxy && !hasCoords) {
+                // Segmented source toggle: Basada en IP | Manual | Ubicación
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = ObsidianBg,
+                    border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        GeolocationSource.entries.forEach { sourceOption ->
+                            val selected = selectedSource == sourceOption
+                            val tag = when (sourceOption) {
+                                GeolocationSource.IP_BASED -> "geo_source_ip_based"
+                                GeolocationSource.CUSTOM -> "geo_source_manual"
+                                GeolocationSource.LOCATION -> "geo_source_location"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) HighestContainer else ObsidianBg,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        selectedSource = sourceOption
+                                        feedback = null
+                                    }
+                                    .testTag(tag)
+                            ) {
+                                Text(
+                                    text = sourceOption.displayName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) SlateTextPrimary else SlateTextMuted,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp, horizontal = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (hasValidProxy && !hasCoords && selectedSource == GeolocationSource.IP_BASED) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = AmberProxy.copy(alpha = 0.12f),
@@ -266,7 +398,7 @@ fun GeolocationPickerSheet(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Este perfil tiene proxy pero no tiene coordenadas fijadas. Si permites la ubicación, los sitios podrían recibir el GPS real del dispositivo.",
+                                text = "Toca \"Detectar desde el proxy\" para fijar coordenadas aproximadas de la IP. Sin coordenadas, permitir la ubicación podría usar el GPS real del dispositivo.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SlateTextPrimary
                             )
@@ -274,245 +406,327 @@ fun GeolocationPickerSheet(
                     }
                 }
 
-                // Source toggle: Basada en IP | Manual
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = ObsidianBg,
-                    border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val ipSelected = sourceMode == GeoSourceMode.IP_BASED
+                when (selectedSource) {
+                    GeolocationSource.IP_BASED -> {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (ipSelected) HighestContainer else ObsidianBg,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    sourceMode = GeoSourceMode.IP_BASED
-                                    feedback = null
-                                }
-                                .testTag("geo_source_ip_based")
+                            shape = RoundedCornerShape(10.dp),
+                            color = HighestContainer,
+                            border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Basada en IP",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (ipSelected) SlateTextPrimary else SlateTextMuted,
-                                fontWeight = if (ipSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp, horizontal = 8.dp)
-                            )
-                        }
-                        val manualSelected = sourceMode == GeoSourceMode.MANUAL
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (manualSelected) HighestContainer else ObsidianBg,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    sourceMode = GeoSourceMode.MANUAL
-                                    feedback = null
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LocationOn,
+                                        contentDescription = null,
+                                        tint = if (hasCoords) CyberTeal else AmberProxy,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = if (hasCoords) {
+                                            val coords = GeolocationRules.formatCoordinates(
+                                                selectedLat!!,
+                                                selectedLon!!
+                                            )
+                                            if (selectedCityName.isNotBlank()) {
+                                                "$selectedCityName · $coords"
+                                            } else {
+                                                "Coordenadas de IP: $coords"
+                                            }
+                                        } else {
+                                            "Sin coordenadas detectadas todavía."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SlateTextPrimary
+                                    )
                                 }
-                                .testTag("geo_source_manual")
-                        ) {
-                            Text(
-                                text = "Manual",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (manualSelected) SlateTextPrimary else SlateTextMuted,
-                                fontWeight = if (manualSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp, horizontal = 8.dp)
-                            )
+                                Text(
+                                    text = "Al pegar o cambiar un proxy, VaultTab actualizará las coordenadas automáticamente según la salida.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SlateTextMuted
+                                )
+
+                                if (hasValidProxy) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            detecting = true
+                                            feedback = null
+                                            scope.launch {
+                                                val res = IpQualityClient.fetchExit(proxyConfig)
+                                                detecting = false
+                                                res.fold(
+                                                    onSuccess = { detected ->
+                                                        val msg = onDetectedFromIp(detected)
+                                                        if (detected.hasCoordinates) {
+                                                            selectedLat = detected.latitude
+                                                            selectedLon = detected.longitude
+                                                            selectedCityName = listOf(
+                                                                detected.city,
+                                                                detected.countryCode
+                                                            ).filter { it.isNotBlank() }
+                                                                .joinToString(", ")
+                                                            latText = String.format(
+                                                                Locale.US,
+                                                                "%.6f",
+                                                                detected.latitude
+                                                            )
+                                                            lonText = String.format(
+                                                                Locale.US,
+                                                                "%.6f",
+                                                                detected.longitude
+                                                            )
+                                                            feedbackOk = true
+                                                            feedback = msg
+                                                        } else {
+                                                            feedbackOk = false
+                                                            feedback = "La salida del proxy no devolvió coordenadas. Elige una ciudad en Ubicación o escríbelas en Manual."
+                                                        }
+                                                    },
+                                                    onFailure = { err ->
+                                                        feedbackOk = false
+                                                        feedback = (err.message
+                                                            ?: "No se pudo consultar la IP del proxy.") +
+                                                            " No se cambiaron las coordenadas."
+                                                    }
+                                                )
+                                            }
+                                        },
+                                        enabled = !detecting,
+                                        border = BorderStroke(1.dp, CyberTeal.copy(alpha = 0.6f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("geo_detect_from_proxy_button")
+                                    ) {
+                                        if (detecting) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = CyberTeal
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Detectando desde el proxy…", color = CyberTeal)
+                                        } else {
+                                            Text("Detectar desde el proxy", color = CyberTeal)
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = "Configura un proxy válido para detectar coordenadas automáticamente, o usa Manual / Ubicación.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SlateTextSecondary
+                                    )
+                                }
+                            }
                         }
                     }
-                }
 
-                if (sourceMode == GeoSourceMode.IP_BASED) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = HighestContainer,
-                        border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                    GeolocationSource.CUSTOM -> {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = HighestContainer,
+                            border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.LocationOn,
-                                    contentDescription = null,
-                                    tint = if (hasCoords) CyberTeal else AmberProxy,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Text(
-                                    text = if (hasCoords) {
-                                        "Coordenadas fijadas: ${
-                                            GeolocationRules.formatCoordinates(
-                                                currentLatitude!!,
-                                                currentLongitude!!
-                                            )
-                                        }"
-                                    } else {
-                                        "Sin coordenadas fijadas todavía."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SlateTextPrimary
-                                )
-                            }
-
-                            if (hasValidProxy) {
-                                Button(
-                                    onClick = {
-                                        detecting = true
+                                OutlinedTextField(
+                                    value = latText,
+                                    onValueChange = {
+                                        latText = it
                                         feedback = null
-                                        scope.launch {
-                                            val res = IpQualityClient.fetchExit(proxyConfig)
-                                            detecting = false
-                                            res.fold(
-                                                onSuccess = { detected ->
-                                                    val msg = onDetectedFromIp(detected)
-                                                    if (detected.hasCoordinates) {
-                                                        latText = String.format(Locale.US, "%.6f", detected.latitude)
-                                                        lonText = String.format(Locale.US, "%.6f", detected.longitude)
-                                                        onUpdateGeo(selectedMode, detected.latitude, detected.longitude)
-                                                        feedbackOk = true
-                                                        feedback = msg
-                                                    } else {
-                                                        feedbackOk = false
-                                                        feedback = "La salida del proxy no devolvió coordenadas. Puedes escribirlas manualmente."
-                                                    }
-                                                },
-                                                onFailure = { err ->
-                                                    feedbackOk = false
-                                                    feedback = (err.message
-                                                        ?: "No se pudo consultar la IP del proxy.") +
-                                                        " No se cambiaron las coordenadas."
-                                                }
-                                            )
-                                        }
                                     },
-                                    enabled = !detecting,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = CyberTeal,
-                                        contentColor = ObsidianBg
+                                    label = { Text("Latitud (-90 a 90)") },
+                                    placeholder = { Text("Ej. 40.7128") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal
                                     ),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .testTag("geo_detect_from_proxy_button")
-                                ) {
-                                    if (detecting) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = ObsidianBg
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Detectando desde el proxy…")
-                                    } else {
-                                        Text("Detectar desde el proxy")
-                                    }
-                                }
-                            } else {
-                                Text(
-                                    text = "Configura un proxy válido para detectar coordenadas automáticamente, o usa la pestaña Manual.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SlateTextSecondary
+                                        .testTag("geo_latitude_input")
                                 )
+                                OutlinedTextField(
+                                    value = lonText,
+                                    onValueChange = {
+                                        lonText = it
+                                        feedback = null
+                                    },
+                                    label = { Text("Longitud (-180 a 180)") },
+                                    placeholder = { Text("Ej. -74.0060") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("geo_longitude_input")
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        GeolocationRules.parseCoordinates(latText, lonText).fold(
+                                            onSuccess = { (lat, lon) ->
+                                                selectedLat = lat
+                                                selectedLon = lon
+                                                selectedCityName = ""
+                                                feedbackOk = true
+                                                feedback = "Coordenadas listas: ${GeolocationRules.formatCoordinates(lat, lon)}"
+                                            },
+                                            onFailure = { err ->
+                                                feedbackOk = false
+                                                feedback = err.message ?: "Coordenadas inválidas."
+                                            }
+                                        )
+                                    },
+                                    border = BorderStroke(1.dp, CyberTeal.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("geo_apply_manual_button")
+                                ) {
+                                    Text("Validar coordenadas", color = CyberTeal)
+                                }
                             }
                         }
                     }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = HighestContainer,
-                        border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = latText,
-                                onValueChange = {
-                                    latText = it
-                                    feedback = null
-                                },
-                                label = { Text("Latitud (-90 a 90)") },
-                                placeholder = { Text("Ej. 40.7128") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Decimal
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("geo_latitude_input")
+
+                    GeolocationSource.LOCATION -> {
+                        OutlinedTextField(
+                            value = citySearch,
+                            onValueChange = { citySearch = it },
+                            placeholder = { Text("Buscar ciudad o país (ej. Madrid, US)") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    tint = SlateTextMuted
+                                )
+                            },
+                            trailingIcon = {
+                                if (citySearch.isNotEmpty()) {
+                                    IconButton(onClick = { citySearch = "" }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Limpiar búsqueda",
+                                            tint = SlateTextMuted
+                                        )
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("geo_city_search_input")
+                        )
+
+                        if (filteredCities.isEmpty()) {
+                            Text(
+                                text = "Ninguna ciudad coincide con \"$citySearch\".",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SlateTextMuted,
+                                modifier = Modifier.padding(vertical = 12.dp)
                             )
-                            OutlinedTextField(
-                                value = lonText,
-                                onValueChange = {
-                                    lonText = it
-                                    feedback = null
-                                },
-                                label = { Text("Longitud (-180 a 180)") },
-                                placeholder = { Text("Ej. -74.0060") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Decimal
-                                ),
+                        } else {
+                            LazyColumn(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("geo_longitude_input")
-                            )
-                            Button(
-                                onClick = {
-                                    GeolocationRules.parseCoordinates(latText, lonText).fold(
-                                        onSuccess = { (lat, lon) ->
-                                            onUpdateGeo(selectedMode, lat, lon)
-                                            feedbackOk = true
-                                            feedback = "Coordenadas aplicadas: ${GeolocationRules.formatCoordinates(lat, lon)}"
-                                        },
-                                        onFailure = { err ->
-                                            feedbackOk = false
-                                            feedback = err.message ?: "Coordenadas inválidas."
-                                        }
-                                    )
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = CyberTeal,
-                                    contentColor = ObsidianBg
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("geo_apply_manual_button")
+                                    .heightIn(max = 280.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text("Aplicar coordenadas")
+                                items(filteredCities, key = { it.id }) { city ->
+                                    val isSelected = selectedCityName.equals(
+                                        city.shortLabel,
+                                        ignoreCase = true
+                                    ) && hasCoords &&
+                                        kotlin.math.abs((selectedLat ?: 999.0) - city.latitude) < 0.01 &&
+                                        kotlin.math.abs((selectedLon ?: 999.0) - city.longitude) < 0.01
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isSelected) {
+                                            CyberTeal.copy(alpha = 0.14f)
+                                        } else {
+                                            HighestContainer.copy(alpha = 0.6f)
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isSelected) {
+                                                CyberTeal.copy(alpha = 0.6f)
+                                            } else {
+                                                HairlineBorder.copy(alpha = 0.35f)
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                selectedLat = city.latitude
+                                                selectedLon = city.longitude
+                                                selectedCityName = city.shortLabel
+                                                latText = String.format(Locale.US, "%.6f", city.latitude)
+                                                lonText = String.format(Locale.US, "%.6f", city.longitude)
+                                                feedbackOk = true
+                                                feedback = "${city.displayLabel} · ${GeolocationRules.formatCoordinates(city.latitude, city.longitude)}"
+                                            }
+                                            .testTag("geo_city_option_${city.id}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.LocationCity,
+                                                contentDescription = null,
+                                                tint = if (isSelected) CyberTeal else SlateTextMuted,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = city.displayLabel,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = if (isSelected) CyberTeal else SlateTextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${GeolocationRules.formatCoordinates(city.latitude, city.longitude)} · ${city.timezoneId}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = SlateTextMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (isSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = "Ciudad seleccionada",
+                                                    tint = CyberTeal,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                if (hasCoords) {
+                if (hasCoords && selectedSource != GeolocationSource.LOCATION) {
                     OutlinedButton(
                         onClick = {
+                            selectedLat = null
+                            selectedLon = null
+                            selectedCityName = ""
                             latText = ""
                             lonText = ""
-                            onUpdateGeo(selectedMode, null, null)
                             feedbackOk = true
                             feedback = "Coordenadas limpiadas."
                         },
@@ -552,13 +766,18 @@ fun GeolocationPickerSheet(
                 }
             }
 
-            OutlinedButton(
-                onClick = onDismiss,
+            Button(
+                onClick = { saveAndClose() },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CyberTeal,
+                    contentColor = ObsidianBg
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("geo_done_button")
+                    .height(50.dp)
+                    .testTag("geo_save_button")
             ) {
-                Text("Listo", color = SlateTextPrimary)
+                Text("Guardar", fontWeight = FontWeight.SemiBold)
             }
             Spacer(modifier = Modifier.height(4.dp))
         }
