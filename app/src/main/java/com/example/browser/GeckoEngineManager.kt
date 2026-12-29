@@ -267,6 +267,34 @@ class GeckoEngineManager(
                             "network.proxy.failover_direct",
                             false,
                             GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        // Best-effort: disable speculative preconnects and
+                        // prefetching so Gecko doesn't fire tabId=-1 warmup
+                        // connections into the dead-end proxy before real loads.
+                        GeckoPreferenceController.SetGeckoPreference.setIntPref(
+                            "network.http.speculative-parallel-limit",
+                            0,
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                            "network.dns.disablePrefetch",
+                            true,
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                            "network.dns.disablePrefetchFromHTTPS",
+                            true,
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                            "network.prefetch-next",
+                            false,
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                            "network.predictor.enabled",
+                            false,
+                            GeckoPreferenceController.PREF_BRANCH_USER
                         )
                     )
                 ).accept(

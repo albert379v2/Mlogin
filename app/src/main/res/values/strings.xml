@@ -18,6 +18,9 @@
     <string name="proxy_block_log_title">Registro de bloqueos</string>
     <string name="proxy_block_log_subtitle">%1$d eventos · solo host, sin tokens ni contraseñas</string>
     <string name="proxy_block_log_empty">Aún no hay bloqueos de proxy registrados en esta sesión.</string>
+    <string name="proxy_block_log_empty_filtered">No hay bloqueos visibles; el tráfico de fondo sigue bloqueado.</string>
+    <string name="proxy_block_log_filter_all">Todos (%1$d)</string>
+    <string name="proxy_block_log_filter_blocks">Solo bloqueos (%1$d)</string>
     <string name="proxy_block_log_clear">Limpiar</string>
     <string name="proxy_block_log_copy">Copiar todo</string>
     <string name="proxy_block_log_copied">Registro copiado al portapapeles.</string>

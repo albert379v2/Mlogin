@@ -24,6 +24,8 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -66,6 +68,11 @@ fun ProxyBlockLogDialog(
     onDismiss: () -> Unit
 ) {
     var copiedFeedback by remember(events.size) { mutableStateOf(false) }
+    var onlyRealBlocks by remember { mutableStateOf(false) }
+    val realBlockCount = remember(events) { events.count { !it.suppressed } }
+    val displayedEvents = remember(events, onlyRealBlocks) {
+        if (onlyRealBlocks) events.filter { !it.suppressed } else events
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -121,9 +128,53 @@ fun ProxyBlockLogDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                if (events.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = !onlyRealBlocks,
+                        onClick = { onlyRealBlocks = false },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.proxy_block_log_filter_all, events.size),
+                                maxLines = 1
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = CyberTeal.copy(alpha = 0.2f),
+                            selectedLabelColor = CyberTeal,
+                            labelColor = SlateTextSecondary
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("proxy_block_log_filter_all")
+                    )
+                    FilterChip(
+                        selected = onlyRealBlocks,
+                        onClick = { onlyRealBlocks = true },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.proxy_block_log_filter_blocks, realBlockCount),
+                                maxLines = 1
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = AmberProxy.copy(alpha = 0.2f),
+                            selectedLabelColor = AmberProxy,
+                            labelColor = SlateTextSecondary
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("proxy_block_log_filter_blocks")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (displayedEvents.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -133,7 +184,13 @@ fun ProxyBlockLogDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = stringResource(R.string.proxy_block_log_empty),
+                            text = stringResource(
+                                if (onlyRealBlocks && events.isNotEmpty()) {
+                                    R.string.proxy_block_log_empty_filtered
+                                } else {
+                                    R.string.proxy_block_log_empty
+                                }
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = SlateTextMuted
                         )
@@ -148,7 +205,7 @@ fun ProxyBlockLogDialog(
                         contentPadding = PaddingValues(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(events, key = { it.id }) { event ->
+                        items(displayedEvents, key = { it.id }) { event ->
                             ProxyBlockEventCard(event = event)
                         }
                     }
@@ -198,10 +255,10 @@ fun ProxyBlockLogDialog(
 
                     Button(
                         onClick = {
-                            onCopyAll(ProxyBlockLog.formatForClipboard(events))
+                            onCopyAll(ProxyBlockLog.formatForClipboard(displayedEvents))
                             copiedFeedback = true
                         },
-                        enabled = events.isNotEmpty(),
+                        enabled = displayedEvents.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = CyberTeal,
                             contentColor = ObsidianBg

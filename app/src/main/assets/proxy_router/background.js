@@ -67,10 +67,14 @@ function buildBlockDiagnostic(details) {
   const origHost = safeHost(details.originUrl || "");
   const host = safeHost(details.url || "");
   const hasAncestors = Array.isArray(details.frameAncestors) && details.frameAncestors.length > 0;
-  // Pure engine background noise: no tabId AND no owning document/origin/frame.
+  // Pure engine background noise: no tabId AND either no owning document/origin/frame
+  // or a speculative preconnect (Firefox puts the target host in doc/orig).
   // Still ALWAYS blocked fail-closed; just avoids flooding the UI with toasts
   // over working pages.
-  const isEngineNoise = tabId < 0 && !docHost && !origHost && !hasAncestors && type !== "main_frame";
+  const isSpeculative = type === "speculative";
+  const isEngineNoise = tabId < 0 && (
+    isSpeculative || (!docHost && !origHost && !hasAncestors && type !== "main_frame")
+  );
   const detail = `type=${type} tabId=${tabId} store=${storeId || "none"} host=${host || "?"} doc=${docHost || "none"} orig=${origHost || "none"} anc=${hasAncestors ? details.frameAncestors.length : 0}`;
   return { detail, isEngineNoise };
 }
@@ -161,6 +165,11 @@ function syncWebRtcPrivacy() {
     browser.privacy.network.webRTCIPHandlingPolicy.set({
       value: block ? "disable_non_proxied_udp" : "default"
     });
+  } catch (e) {}
+  try {
+    if (browser.privacy.network.networkPredictionEnabled && browser.privacy.network.networkPredictionEnabled.set) {
+      browser.privacy.network.networkPredictionEnabled.set({ value: false });
+    }
   } catch (e) {}
 }
 
