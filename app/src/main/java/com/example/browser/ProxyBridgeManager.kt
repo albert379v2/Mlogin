@@ -633,12 +633,16 @@ class ProxyBridgeManager {
                         }
                         "proxyError" -> {
                             val err = json.optString("message", "").trim()
+                            val detail = json.optString("detail", "").trim()
+                            val suppressToast = json.optBoolean("suppressToast", false)
                             if (err.isNotEmpty()) {
                                 if (err.contains("se bloqueó para no exponer", ignoreCase = true)) {
                                     lastSafetyBlockAtMs = System.currentTimeMillis()
                                 }
-                                Log.w(TAG, err)
-                                onProxyError?.invoke(err)
+                                Log.w(TAG, if (detail.isNotEmpty()) "$err [$detail]" else err)
+                                if (!suppressToast) {
+                                    onProxyError?.invoke(err)
+                                }
                             }
                         }
                         "tabBound" -> {

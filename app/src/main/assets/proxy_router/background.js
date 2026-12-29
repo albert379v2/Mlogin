@@ -5,8 +5,6 @@ let spoofsByContext = {};
 let activeContextId = "";
 let pendingProbeContextId = "";
 let pendingLoads = [];
-const tabToContext = {};
-const cookieStoreToContext = {};
 let nativePort = null;
 // False until Kotlin's rules have been applied at least once. If this
 // background script restarts, rulesByContext is empty and anyProxyRule()
@@ -16,6 +14,18 @@ let reconnectDelayMs = 500;
 let registeredPreSpoof = null;
 let lastPreSpoofJson = "";
 let preSpoofSeq = 0;
+const tabToContext = {};
+const cookieStoreToContext = {};
+const requestIdToContext = new Map();
+const pendingRedirects = [];
+const docUrlToContext = new Map();
+const AMBIGUOUS_CTX = "__vaulttab_ambiguous__";
+const REQUEST_ID_TTL_MS = 25000;
+const REDIRECT_TTL_MS = 15000;
+const DOC_URL_TTL_MS = 120000;
+const MAX_REQUEST_CACHE = 800;
+const MAX_REDIRECT_CACHE = 200;
+const MAX_DOC_URL_CACHE = 400;
 
 function isSharedCookieStore(storeId) {
   return !storeId || storeId === "firefox-default" || storeId === "firefox-private";
@@ -39,15 +49,48 @@ function utf8ToBase64(input) {
 }
 
 const lastProxyErrorAt = {};
-function notifyProxyError(message) {
+function safeHost(rawUrl) {
+  try {
+    return new URL(String(rawUrl || "")).host || "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function buildBlockDiagnostic(details) {
+  if (!details) return { detail: "", isEngineNoise: false };
+  const tabId = typeof details.tabId === "number" ? details.tabId : -1;
+  const type = details.type || "unknown";
+  const storeId = details.cookieStoreId || "";
+  const docHost = safeHost(details.documentUrl || "");
+  const origHost = safeHost(details.originUrl || "");
+  const host = safeHost(details.url || "");
+  const hasAncestors = Array.isArray(details.frameAncestors) && details.frameAncestors.length > 0;
+  // Pure engine background noise: no tabId AND no owning document/origin/frame.
+  // Still ALWAYS blocked fail-closed; just avoids flooding the UI with toasts
+  // over working pages.
+  const isEngineNoise = tabId < 0 && !docHost && !origHost && !hasAncestors && type !== "main_frame";
+  const detail = `type=${type} tabId=${tabId} store=${storeId || "none"} host=${host || "?"} doc=${docHost || "none"} orig=${origHost || "none"} anc=${hasAncestors ? details.frameAncestors.length : 0}`;
+  return { detail, isEngineNoise };
+}
+
+function notifyProxyError(message, options) {
   if (!message) return;
   const text = String(message);
+  const detail = options && options.detail ? String(options.detail) : "";
+  const suppressToast = !!(options && options.suppressToast);
   const now = Date.now();
-  if (lastProxyErrorAt[text] && now - lastProxyErrorAt[text] < 10000) return;
-  lastProxyErrorAt[text] = now;
+  const throttleKey = suppressToast ? `bg:${detail.slice(0, 64)}` : text;
+  if (lastProxyErrorAt[throttleKey] && now - lastProxyErrorAt[throttleKey] < 10000) return;
+  lastProxyErrorAt[throttleKey] = now;
   try {
     if (nativePort) {
-      nativePort.postMessage({ type: "proxyError", message: text });
+      nativePort.postMessage({
+        type: "proxyError",
+        message: text,
+        detail: detail,
+        suppressToast: suppressToast
+      });
     }
   } catch (e) {}
 }
@@ -239,6 +282,146 @@ function peekPendingLoadLocal(url) {
   return entry ? entry.contextId : "";
 }
 
+function pruneAttributionCaches(now) {
+  if (requestIdToContext.size > MAX_REQUEST_CACHE) {
+    for (const [key, entry] of requestIdToContext.entries()) {
+      if (!entry || entry.expiresAt <= now || requestIdToContext.size > MAX_REQUEST_CACHE) {
+        requestIdToContext.delete(key);
+      } else {
+        break;
+      }
+    }
+  }
+  while (pendingRedirects.length > 0 && (pendingRedirects[0].expiresAt <= now || pendingRedirects.length > MAX_REDIRECT_CACHE)) {
+    pendingRedirects.shift();
+  }
+  if (docUrlToContext.size > MAX_DOC_URL_CACHE) {
+    for (const [key, entry] of docUrlToContext.entries()) {
+      if (!entry || entry.expiresAt <= now || docUrlToContext.size > MAX_DOC_URL_CACHE) {
+        docUrlToContext.delete(key);
+      } else {
+        break;
+      }
+    }
+  }
+}
+
+function rememberRequestContext(details, ctxId) {
+  if (!details || !ctxId) return;
+  const now = Date.now();
+  pruneAttributionCaches(now);
+  if (details.requestId) {
+    requestIdToContext.delete(details.requestId);
+    requestIdToContext.set(details.requestId, {
+      contextId: ctxId,
+      expiresAt: now + REQUEST_ID_TTL_MS
+    });
+  }
+  const type = details.type || "";
+  if ((type === "main_frame" || type === "sub_frame") && details.url) {
+    rememberDocUrl(details.url, ctxId, now);
+  }
+  const tabId = typeof details.tabId === "number" ? details.tabId : -1;
+  const storeId = details.cookieStoreId || "";
+  if (details.documentUrl && (tabId >= 0 || !isSharedCookieStore(storeId))) {
+    rememberDocUrl(details.documentUrl, ctxId, now);
+  }
+}
+
+function rememberDocUrl(rawUrl, ctxId, nowMs) {
+  const normalized = normalizePendingUrl(rawUrl);
+  if (!normalized || normalized.startsWith("about:") || normalized.startsWith("data:") || normalized.startsWith("blob:")) {
+    return;
+  }
+  const now = nowMs || Date.now();
+  const existing = docUrlToContext.get(normalized);
+  if (existing && existing.expiresAt > now && existing.contextId !== ctxId) {
+    // Two different profiles loaded the exact same full URL concurrently:
+    // mark ambiguous so we never cross-route requests between profiles.
+    docUrlToContext.set(normalized, {
+      contextId: AMBIGUOUS_CTX,
+      expiresAt: now + DOC_URL_TTL_MS
+    });
+    return;
+  }
+  docUrlToContext.delete(normalized);
+  docUrlToContext.set(normalized, {
+    contextId: ctxId,
+    expiresAt: now + DOC_URL_TTL_MS
+  });
+}
+
+function rememberRedirect(redirectUrl, ctxId) {
+  const normalized = normalizePendingUrl(redirectUrl);
+  if (!normalized || !ctxId) return;
+  const now = Date.now();
+  pruneAttributionCaches(now);
+  pendingRedirects.push({
+    url: normalized,
+    contextId: ctxId,
+    expiresAt: now + REDIRECT_TTL_MS,
+    usedAt: 0
+  });
+}
+
+function matchRedirectLocal(rawUrl, peekOnly) {
+  const normalized = normalizePendingUrl(rawUrl);
+  if (!normalized) return "";
+  const now = Date.now();
+  // Remove expired entries from front
+  while (pendingRedirects.length > 0 && pendingRedirects[0].expiresAt <= now) {
+    pendingRedirects.shift();
+  }
+  const unused = pendingRedirects.find(
+    (entry) => entry && entry.expiresAt > now && !entry.usedAt && entry.url === normalized
+  );
+  if (unused) {
+    if (!peekOnly) unused.usedAt = now;
+    return unused.contextId;
+  }
+  const recent = pendingRedirects.find(
+    (entry) => entry && entry.expiresAt > now && entry.usedAt &&
+      now - entry.usedAt <= PENDING_LOAD_GRACE_MS && entry.url === normalized
+  );
+  return recent ? recent.contextId : "";
+}
+
+function lookupDocUrlContext(rawUrl) {
+  const normalized = normalizePendingUrl(rawUrl);
+  if (!normalized) return "";
+  const entry = docUrlToContext.get(normalized);
+  if (!entry) return "";
+  if (entry.expiresAt <= Date.now()) {
+    docUrlToContext.delete(normalized);
+    return "";
+  }
+  if (entry.contextId === AMBIGUOUS_CTX) return "";
+  return entry.contextId;
+}
+
+function lookupContextFromOwners(details) {
+  if (!details) return "";
+  const candidates = [];
+  if (details.documentUrl) candidates.push(details.documentUrl);
+  if (details.originUrl) candidates.push(details.originUrl);
+  if (Array.isArray(details.frameAncestors)) {
+    for (let i = 0; i < details.frameAncestors.length; i++) {
+      const anc = details.frameAncestors[i];
+      if (anc && anc.url) candidates.push(anc.url);
+    }
+  }
+  for (let i = 0; i < candidates.length; i++) {
+    const raw = candidates[i];
+    const fromDoc = lookupDocUrlContext(raw);
+    if (fromDoc) return fromDoc;
+    const fromRedirect = matchRedirectLocal(raw, true);
+    if (fromRedirect) return fromRedirect;
+    const fromPending = peekPendingLoadLocal(raw);
+    if (fromPending) return fromPending;
+  }
+  return "";
+}
+
 function applySyncedState(msg) {
   if (msg.rules) {
     rulesByContext = msg.rules;
@@ -318,7 +501,40 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   }
 });
 
+if (browser.tabs) {
+  if (browser.tabs.onCreated && browser.tabs.onCreated.addListener) {
+    browser.tabs.onCreated.addListener((tab) => {
+      if (!tab || typeof tab.id !== "number" || tab.id < 0) return;
+      if (typeof tab.openerTabId === "number" && tab.openerTabId >= 0 && tabToContext[tab.openerTabId]) {
+        tabToContext[tab.id] = tabToContext[tab.openerTabId];
+      }
+      if (!isSharedCookieStore(tab.cookieStoreId) && typeof tab.openerTabId === "number" && tabToContext[tab.openerTabId]) {
+        cookieStoreToContext[tab.cookieStoreId] = tabToContext[tab.openerTabId];
+      }
+    });
+  }
+  if (browser.tabs.onRemoved && browser.tabs.onRemoved.addListener) {
+    browser.tabs.onRemoved.addListener((tabId) => {
+      if (typeof tabId === "number" && tabId >= 0) {
+        delete tabToContext[tabId];
+      }
+    });
+  }
+}
+
+function bindIdsIfPresent(requestDetails, ctxId) {
+  if (!requestDetails || !ctxId) return;
+  const tabId = typeof requestDetails.tabId === "number" ? requestDetails.tabId : -1;
+  const storeId = requestDetails.cookieStoreId || "";
+  if (tabId >= 0) tabToContext[tabId] = ctxId;
+  if (!isSharedCookieStore(storeId)) {
+    cookieStoreToContext[storeId] = ctxId;
+  }
+  rememberRequestContext(requestDetails, ctxId);
+}
+
 function lookupBoundContext(requestDetails) {
+  if (!requestDetails) return "";
   const storeId = requestDetails.cookieStoreId || "";
   if (!isSharedCookieStore(storeId) && cookieStoreToContext[storeId]) {
     return cookieStoreToContext[storeId];
@@ -327,25 +543,48 @@ function lookupBoundContext(requestDetails) {
   if (tabId >= 0 && tabToContext[tabId]) {
     return tabToContext[tabId];
   }
+  if (requestDetails.requestId) {
+    const reqEntry = requestIdToContext.get(requestDetails.requestId);
+    if (reqEntry) {
+      if (reqEntry.expiresAt > Date.now()) {
+        return reqEntry.contextId;
+      }
+      requestIdToContext.delete(requestDetails.requestId);
+    }
+  }
   return "";
 }
 
 async function resolveContextIdOnce(requestDetails) {
   const bound = lookupBoundContext(requestDetails);
-  if (bound) return bound;
+  if (bound) {
+    bindIdsIfPresent(requestDetails, bound);
+    return bound;
+  }
   const storeId = requestDetails.cookieStoreId || "";
   const tabId = typeof requestDetails.tabId === "number" ? requestDetails.tabId : -1;
+  // Redirect chain from an already-attributed request (e.g. duckduckgo.com ->
+  // redirected path, google.com/search -> /sorry).
+  const redirectCtx = matchRedirectLocal(requestDetails.url || "", false);
+  if (redirectCtx) {
+    bindIdsIfPresent(requestDetails, redirectCtx);
+    return redirectCtx;
+  }
   // Carga registrada por Kotlin y ya aplicada aquí (el ack del sync es
   // requisito para que la carga arranque): atribuir localmente sin
   // depender del roundtrip nativo ni de que tabId/cookieStore vinculen.
   // Ambos listeners de la misma petición obtienen el mismo contenedor.
   const pendingCtx = matchPendingLoadLocal(requestDetails.url || "");
   if (pendingCtx) {
-    if (tabId >= 0) tabToContext[tabId] = pendingCtx;
-    if (!isSharedCookieStore(storeId)) {
-      cookieStoreToContext[storeId] = pendingCtx;
-    }
+    bindIdsIfPresent(requestDetails, pendingCtx);
     return pendingCtx;
+  }
+  // Subresource / iframe / XHR (e.g. reCAPTCHA, Turnstile, gstatic) owned by
+  // an already-attributed documentUrl, originUrl, or frameAncestor.
+  const ownerCtx = lookupContextFromOwners(requestDetails);
+  if (ownerCtx) {
+    bindIdsIfPresent(requestDetails, ownerCtx);
+    return ownerCtx;
   }
   try {
     const res = await Promise.race([
@@ -363,15 +602,13 @@ async function resolveContextIdOnce(requestDetails) {
         () => ackState(res.rulesVersion)
       );
       if (res.contextId) {
-        if (tabId >= 0) tabToContext[tabId] = res.contextId;
-        if (!isSharedCookieStore(storeId)) {
-          cookieStoreToContext[storeId] = res.contextId;
-        }
+        bindIdsIfPresent(requestDetails, res.contextId);
         return res.contextId;
       }
     }
   } catch (e) {}
   if (pendingProbeContextId && (requestDetails.url || "").toLowerCase().includes("checkmyip.com")) {
+    rememberRequestContext(requestDetails, pendingProbeContextId);
     return pendingProbeContextId;
   }
   // Fail closed: never guess the active tab. Empty means "unattributed";
@@ -382,14 +619,25 @@ async function resolveContextIdOnce(requestDetails) {
 async function resolveContextId(requestDetails) {
   let ctxId = await resolveContextIdOnce(requestDetails);
   if (ctxId) return ctxId;
-  const tabId = typeof requestDetails.tabId === "number" ? requestDetails.tabId : -1;
-  if (tabId >= 0 && anyProxyRule()) {
-    // The content script binds tabId -> context at document_start; give an
-    // early subresource a brief window to become attributable before the
-    // fail-closed cancellation kicks in.
-    await new Promise((resolve) => setTimeout(resolve, 350));
-    ctxId = lookupBoundContext(requestDetails);
-    if (ctxId) return ctxId;
+  if (anyProxyRule()) {
+    const tabId = typeof requestDetails.tabId === "number" ? requestDetails.tabId : -1;
+    const hasOwnerHint = !!(
+      requestDetails.documentUrl ||
+      requestDetails.originUrl ||
+      (Array.isArray(requestDetails.frameAncestors) && requestDetails.frameAncestors.length > 0)
+    );
+    if (tabId >= 0 || hasOwnerHint) {
+      // Give an early subresource / iframe a brief window for the document
+      // or content script to finish binding before fail-closed cancellation.
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      ctxId = lookupBoundContext(requestDetails) ||
+        matchRedirectLocal(requestDetails.url || "", false) ||
+        lookupContextFromOwners(requestDetails);
+      if (ctxId) {
+        bindIdsIfPresent(requestDetails, ctxId);
+        return ctxId;
+      }
+    }
   }
   return "";
 }
@@ -397,6 +645,10 @@ async function resolveContextId(requestDetails) {
 function resolveContextSync(details) {
   const bound = lookupBoundContext(details);
   if (bound) return bound;
+  const fromRedirect = matchRedirectLocal(details.url || "", true);
+  if (fromRedirect) return fromRedirect;
+  const fromOwner = lookupContextFromOwners(details);
+  if (fromOwner) return fromOwner;
   if (pendingProbeContextId && (details.url || "").toLowerCase().includes("checkmyip.com")) {
     return pendingProbeContextId;
   }
@@ -480,16 +732,20 @@ browser.proxy.onRequest.addListener(
     if (!stateSynced) {
       // Background restarted and Kotlin's rules have not landed yet:
       // empty rules must never read as "everyone direct".
+      const diag = buildBlockDiagnostic(requestDetails);
       notifyProxyError(
-        "La extensión de proxy aún no sincroniza sus reglas: la petición se bloqueó para no exponer tu IP real."
+        "La extensión de proxy aún no sincroniza sus reglas: la petición se bloqueó para no exponer tu IP real.",
+        { detail: diag.detail, suppressToast: diag.isEngineNoise }
       );
       return blockedProxyInfo(ctxId);
     }
     if (!ctxId) {
       // Unattributed request: direct only when no profile wants a proxy.
       if (anyProxyRule()) {
+        const diag = buildBlockDiagnostic(requestDetails);
         notifyProxyError(
-          "No se pudo atribuir la petición a una pestaña: se bloqueó para no exponer tu IP real."
+          "No se pudo atribuir la petición a una pestaña: se bloqueó para no exponer tu IP real.",
+          { detail: diag.detail, suppressToast: diag.isEngineNoise }
         );
         return blockedProxyInfo("");
       }
@@ -500,6 +756,24 @@ browser.proxy.onRequest.addListener(
   { urls: ["<all_urls>"] }
 );
 
+// Propagate attribution cleanly across HTTP redirects (301/302/307/308)
+// so redirected main frames and captcha/auth endpoints never fail attribution.
+if (browser.webRequest && browser.webRequest.onBeforeRedirect && browser.webRequest.onBeforeRedirect.addListener) {
+  browser.webRequest.onBeforeRedirect.addListener(
+    (details) => {
+      if (!details || !details.redirectUrl) return;
+      const ctxId = resolveContextSync(details);
+      if (!ctxId) return;
+      rememberRequestContext(details, ctxId);
+      rememberRedirect(details.redirectUrl, ctxId);
+      if (details.type === "main_frame" || details.type === "sub_frame") {
+        rememberDocUrl(details.redirectUrl, ctxId);
+      }
+    },
+    { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] }
+  );
+}
+
 // Fail-closed safety net: proxy.onRequest cannot cancel a request, and an
 // invalid ProxyInfo makes Firefox connect direct. Cancel here any web
 // request that should use a proxy but cannot be routed safely.
@@ -509,15 +783,19 @@ browser.webRequest.onBeforeRequest.addListener(
     if (tabId < 0) return {};
     const ctxId = await resolveContextId(details);
     if (!stateSynced) {
+      const diag = buildBlockDiagnostic(details);
       notifyProxyError(
-        "La extensión de proxy aún no sincroniza sus reglas: la petición se bloqueó para no exponer tu IP real."
+        "La extensión de proxy aún no sincroniza sus reglas: la petición se bloqueó para no exponer tu IP real.",
+        { detail: diag.detail, suppressToast: diag.isEngineNoise }
       );
       return { cancel: true };
     }
     if (!ctxId) {
       if (anyProxyRule()) {
+        const diag = buildBlockDiagnostic(details);
         notifyProxyError(
-          "No se pudo atribuir la petición a una pestaña: se bloqueó para no exponer tu IP real."
+          "No se pudo atribuir la petición a una pestaña: se bloqueó para no exponer tu IP real.",
+          { detail: diag.detail, suppressToast: diag.isEngineNoise }
         );
         return { cancel: true };
       }
@@ -525,14 +803,18 @@ browser.webRequest.onBeforeRequest.addListener(
     }
     const rule = rulesByContext[ctxId];
     if (ruleRequiresProxy(rule) && !isValidProxyRule(rule)) {
+      const diag = buildBlockDiagnostic(details);
       notifyProxyError(
-        "Configuración de proxy inválida o incompleta: la petición se bloqueó para no exponer tu IP real."
+        "Configuración de proxy inválida o incompleta: la petición se bloqueó para no exponer tu IP real.",
+        { detail: diag.detail }
       );
       return { cancel: true };
     }
     if (!rule && anyProxyRule()) {
+      const diag = buildBlockDiagnostic(details);
       notifyProxyError(
-        "No se encontró la regla de proxy de la pestaña: la petición se bloqueó para no exponer tu IP real."
+        "No se encontró la regla de proxy de la pestaña: la petición se bloqueó para no exponer tu IP real.",
+        { detail: diag.detail }
       );
       return { cancel: true };
     }
