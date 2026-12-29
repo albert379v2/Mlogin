@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AddBox
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -104,6 +105,7 @@ fun BrowserTopBar(
     onNewIsolatedTab: () -> Unit,
     onConfigureProxy: () -> Unit,
     onCheckSessionHealth: () -> Unit,
+    onOpenProxyBlockLog: () -> Unit = {},
     onRenameTab: () -> Unit,
     onClearTabData: () -> Unit,
     onToggleDesktopSite: () -> Unit,
@@ -331,6 +333,10 @@ fun BrowserTopBar(
                                 menuExpanded = false
                                 onCheckSessionHealth()
                             },
+                            onOpenProxyBlockLog = {
+                                menuExpanded = false
+                                onOpenProxyBlockLog()
+                            },
                             onRenameTab = {
                                 menuExpanded = false
                                 onRenameTab()
@@ -406,6 +412,7 @@ private fun ChromeOverflowMenu(
     onNewIsolatedTab: () -> Unit,
     onConfigureProxy: () -> Unit,
     onCheckSessionHealth: () -> Unit,
+    onOpenProxyBlockLog: () -> Unit = {},
     onRenameTab: () -> Unit,
     onClearTabData: () -> Unit,
     onToggleDesktopSite: () -> Unit,
@@ -550,6 +557,24 @@ private fun ChromeOverflowMenu(
             },
             onClick = onCheckSessionHealth,
             modifier = Modifier.testTag("menu_session_health")
+        )
+
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = stringResource(R.string.menu_proxy_block_log),
+                    color = SlateTextPrimary
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.BugReport,
+                    contentDescription = null,
+                    tint = AmberProxy
+                )
+            },
+            onClick = onOpenProxyBlockLog,
+            modifier = Modifier.testTag("menu_proxy_block_log")
         )
 
         DropdownMenuItem(

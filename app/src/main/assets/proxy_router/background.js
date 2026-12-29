@@ -49,6 +49,7 @@ function utf8ToBase64(input) {
 }
 
 const lastProxyErrorAt = {};
+const lastProxyToastAt = {};
 function safeHost(rawUrl) {
   try {
     return new URL(String(rawUrl || "")).host || "";
@@ -78,18 +79,31 @@ function notifyProxyError(message, options) {
   if (!message) return;
   const text = String(message);
   const detail = options && options.detail ? String(options.detail) : "";
-  const suppressToast = !!(options && options.suppressToast);
+  const source = options && options.source ? String(options.source) : "";
+  const isEngineNoise = !!(options && options.suppressToast);
   const now = Date.now();
-  const throttleKey = suppressToast ? `bg:${detail.slice(0, 64)}` : text;
-  if (lastProxyErrorAt[throttleKey] && now - lastProxyErrorAt[throttleKey] < 10000) return;
-  lastProxyErrorAt[throttleKey] = now;
+  // Deduplicate identical diagnostic lines for 3s so the in-app log captures
+  // every distinct blocked host/type/tabId without getting flooded by retries.
+  const diagKey = `${isEngineNoise ? "bg" : "fg"}:${source}:${text}:${detail.slice(0, 120)}`;
+  if (lastProxyErrorAt[diagKey] && now - lastProxyErrorAt[diagKey] < 3000) return;
+  lastProxyErrorAt[diagKey] = now;
+  let toastThrottled = false;
+  if (!isEngineNoise) {
+    if (lastProxyToastAt[text] && now - lastProxyToastAt[text] < 10000) {
+      toastThrottled = true;
+    } else {
+      lastProxyToastAt[text] = now;
+    }
+  }
   try {
     if (nativePort) {
       nativePort.postMessage({
         type: "proxyError",
         message: text,
         detail: detail,
-        suppressToast: suppressToast
+        source: source,
+        suppressToast: isEngineNoise || toastThrottled,
+        wasEngineNoise: isEngineNoise
       });
     }
   } catch (e) {}
@@ -722,7 +736,7 @@ function buildProxyInfo(rule, ctxId) {
 if (browser.proxy && browser.proxy.onError) {
   browser.proxy.onError.addListener((error) => {
     const msg = error && error.message ? error.message : String(error);
-    notifyProxyError(`Proxy error: ${msg}`);
+    notifyProxyError(`Proxy error: ${msg}`, { source: "proxy.onError" });
   });
 }
 
@@ -735,7 +749,7 @@ browser.proxy.onRequest.addListener(
       const diag = buildBlockDiagnostic(requestDetails);
       notifyProxyError(
         "La extensión de proxy aún no sincroniza sus reglas: la petición se bloqueó para no exponer tu IP real.",
-        { detail: diag.detail, suppressToast: diag.isEngineNoise }
+        { detail: diag.detail, suppressToast: diag.isEngineNoise, source: "proxy.onRequest" }
       );
       return blockedProxyInfo(ctxId);
     }
@@ -745,7 +759,7 @@ browser.proxy.onRequest.addListener(
         const diag = buildBlockDiagnostic(requestDetails);
         notifyProxyError(
           "No se pudo atribuir la petición a una pestaña: se bloqueó para no exponer tu IP real.",
-          { detail: diag.detail, suppressToast: diag.isEngineNoise }
+          { detail: diag.detail, suppressToast: diag.isEngineNoise, source: "proxy.onRequest" }
         );
         return blockedProxyInfo("");
       }
@@ -786,7 +800,7 @@ browser.webRequest.onBeforeRequest.addListener(
       const diag = buildBlockDiagnostic(details);
       notifyProxyError(
         "La extensión de proxy aún no sincroniza sus reglas: la petición se bloqueó para no exponer tu IP real.",
-        { detail: diag.detail, suppressToast: diag.isEngineNoise }
+        { detail: diag.detail, suppressToast: diag.isEngineNoise, source: "webRequest.onBeforeRequest" }
       );
       return { cancel: true };
     }
@@ -795,7 +809,7 @@ browser.webRequest.onBeforeRequest.addListener(
         const diag = buildBlockDiagnostic(details);
         notifyProxyError(
           "No se pudo atribuir la petición a una pestaña: se bloqueó para no exponer tu IP real.",
-          { detail: diag.detail, suppressToast: diag.isEngineNoise }
+          { detail: diag.detail, suppressToast: diag.isEngineNoise, source: "webRequest.onBeforeRequest" }
         );
         return { cancel: true };
       }
@@ -806,7 +820,7 @@ browser.webRequest.onBeforeRequest.addListener(
       const diag = buildBlockDiagnostic(details);
       notifyProxyError(
         "Configuración de proxy inválida o incompleta: la petición se bloqueó para no exponer tu IP real.",
-        { detail: diag.detail }
+        { detail: diag.detail, source: "webRequest.onBeforeRequest" }
       );
       return { cancel: true };
     }
@@ -814,7 +828,7 @@ browser.webRequest.onBeforeRequest.addListener(
       const diag = buildBlockDiagnostic(details);
       notifyProxyError(
         "No se encontró la regla de proxy de la pestaña: la petición se bloqueó para no exponer tu IP real.",
-        { detail: diag.detail }
+        { detail: diag.detail, source: "webRequest.onBeforeRequest" }
       );
       return { cancel: true };
     }

@@ -24,14 +24,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.browser.ContextMenuRequest
+import com.example.browser.ProxyBlockLog
 import com.example.browser.SitePermissionRequest
 import com.example.browser.GeckoEngineManager
 import com.example.browser.TabLiveState
@@ -45,6 +48,7 @@ import com.example.ui.components.CloseTabConfirmDialog
 import com.example.ui.components.ProfileEditorDialog
 import com.example.ui.components.ProfileTemplatesDialog
 import com.example.ui.components.ProxyBankDialog
+import com.example.ui.components.ProxyBlockLogDialog
 import com.example.ui.components.RenameTabDialog
 import com.example.ui.components.SessionHealthDialog
 import com.example.ui.components.SitePermissionDialog
@@ -73,6 +77,8 @@ internal fun VaultBrowserRoot(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val sessionHealthReport by viewModel.sessionHealthReport.collectAsStateWithLifecycle()
+    val proxyBlockEvents by ProxyBlockLog.events.collectAsStateWithLifecycle()
+    var showProxyBlockLog by remember { mutableStateOf(false) }
     val historyProfile by viewModel.historyProfile.collectAsStateWithLifecycle()
     val historyEntries by viewModel.historyEntries.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
@@ -143,6 +149,7 @@ internal fun VaultBrowserRoot(
             activeContextMenu != null ||
             activeWebPrompt != null ||
             sessionHealthReport != null ||
+            showProxyBlockLog ||
             historyProfile != null ||
             uiState.editingTab != null ||
             uiState.renamingTab != null ||
@@ -162,6 +169,7 @@ internal fun VaultBrowserRoot(
                 onWebPromptFinished(activeWebPrompt)
             }
             sessionHealthReport != null -> viewModel.dismissSessionHealth()
+            showProxyBlockLog -> showProxyBlockLog = false
             historyProfile != null -> viewModel.dismissHistory()
             uiState.editingTab != null -> viewModel.dismissTabConfig()
             uiState.renamingTab != null -> viewModel.dismissRenameDialog()
@@ -238,6 +246,9 @@ internal fun VaultBrowserRoot(
                             engineManager.runBackgroundCheckMyIp(target, activity)
                         }
                     }
+                },
+                onOpenProxyBlockLog = {
+                    showProxyBlockLog = true
                 },
                 onRenameTab = {
                     activeTab?.let { viewModel.openRenameDialog(it) }
@@ -532,6 +543,18 @@ internal fun VaultBrowserRoot(
                         }
                     }
                 }
+            )
+        }
+
+        if (showProxyBlockLog) {
+            ProxyBlockLogDialog(
+                events = proxyBlockEvents,
+                onCopyAll = { text ->
+                    val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("VaultTab Proxy Block Log", text))
+                },
+                onClear = { ProxyBlockLog.clear() },
+                onDismiss = { showProxyBlockLog = false }
             )
         }
 

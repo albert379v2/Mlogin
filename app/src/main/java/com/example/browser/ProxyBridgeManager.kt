@@ -246,6 +246,11 @@ class ProxyBridgeManager {
         if (!incidentNotified) {
             incidentNotified = true
             Log.e(TAG, message)
+            ProxyBlockLog.record(
+                message = message,
+                source = "watchdog",
+                suppressed = false
+            )
             onProxyError?.invoke(message)
         }
     }
@@ -634,12 +639,21 @@ class ProxyBridgeManager {
                         "proxyError" -> {
                             val err = json.optString("message", "").trim()
                             val detail = json.optString("detail", "").trim()
+                            val source = json.optString("source", "").trim()
                             val suppressToast = json.optBoolean("suppressToast", false)
+                            val wasEngineNoise = json.optBoolean("wasEngineNoise", suppressToast)
                             if (err.isNotEmpty()) {
                                 if (err.contains("se bloqueó para no exponer", ignoreCase = true)) {
                                     lastSafetyBlockAtMs = System.currentTimeMillis()
                                 }
-                                Log.w(TAG, if (detail.isNotEmpty()) "$err [$detail]" else err)
+                                ProxyBlockLog.record(
+                                    message = err,
+                                    detail = detail,
+                                    source = source,
+                                    suppressed = wasEngineNoise
+                                )
+                                val prefix = if (source.isNotEmpty()) "[$source] " else ""
+                                Log.w(TAG, if (detail.isNotEmpty()) "$prefix$err [$detail]" else "$prefix$err")
                                 if (!suppressToast) {
                                     onProxyError?.invoke(err)
                                 }
