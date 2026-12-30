@@ -732,6 +732,7 @@ class ProxyBridgeManager {
             val ctxId = synchronized(sessionToContext) { sessionToContext[session] } ?: return null
             if (msgType == "requestGeoPermission") {
                 val spoof = spoofSpecs[ctxId]
+                val ticket = json?.optString("ticket").orEmpty()
                 if (spoof?.geoMode == "BLOCK") {
                     return GeckoResult.fromValue(JSONObject().apply { put("allowed", false) })
                 }
@@ -741,12 +742,41 @@ class ProxyBridgeManager {
                 val origin = SitePermissionRules.originOf(json?.optString("origin").orEmpty())
                 val handler = onGeoPermissionRequest
                 if (origin == null || handler == null) {
+                    Log.w(TAG, "requestGeoPermission rejected: origin=$origin hasHandler=${handler != null}")
                     return GeckoResult.fromValue(JSONObject().apply { put("allowed", false) })
                 }
+                if (ticket.isNotBlank() && hostPort != null) {
+                    val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+                    mainHandler.post {
+                        handler(session, ctxId, origin) { allowed ->
+                            if (!completed.compareAndSet(false, true)) return@handler
+                            val activePort = hostPort
+                            if (activePort == null) {
+                                Log.w(TAG, "geoPermissionResult dropped: hostPort unavailable for $origin")
+                                return@handler
+                            }
+                            try {
+                                activePort.postMessage(JSONObject().apply {
+                                    put("type", "geoPermissionResult")
+                                    put("ticket", ticket)
+                                    put("allowed", allowed)
+                                })
+                                Log.d(TAG, "geoPermissionResult sent: origin=$origin allowed=$allowed")
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Failed to post geoPermissionResult for $origin", e)
+                            }
+                        }
+                    }
+                    return GeckoResult.fromValue(JSONObject().apply { put("queued", true) })
+                }
+                val completed = java.util.concurrent.atomic.AtomicBoolean(false)
                 val result = GeckoResult<Any>()
                 mainHandler.post {
                     handler(session, ctxId, origin) { allowed ->
-                        result.complete(JSONObject().apply { put("allowed", allowed) })
+                        if (completed.compareAndSet(false, true)) {
+                            Log.d(TAG, "requestGeoPermission async reply: origin=$origin allowed=$allowed")
+                            result.complete(JSONObject().apply { put("allowed", allowed) })
+                        }
                     }
                 }
                 return result

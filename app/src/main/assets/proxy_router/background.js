@@ -508,6 +508,21 @@ function connectHostPort() {
         } catch (e) {}
       } else if (msg.type === "bindCookieStore" && !isSharedCookieStore(msg.cookieStoreId) && msg.contextId) {
         cookieStoreToContext[msg.cookieStoreId] = msg.contextId;
+      } else if (msg.type === "geoPermissionResult" && typeof msg.ticket === "string") {
+        const waiter = pendingGeoWaiters.get(msg.ticket);
+        pendingGeoWaiters.delete(msg.ticket);
+        if (waiter && browser.tabs && browser.tabs.sendMessage) {
+          const payload = { type: "geoAnswer", id: waiter.id, allowed: !!msg.allowed };
+          const opts = typeof waiter.frameId === "number" ? { frameId: waiter.frameId } : undefined;
+          try {
+            const p = opts
+              ? browser.tabs.sendMessage(waiter.tabId, payload, opts)
+              : browser.tabs.sendMessage(waiter.tabId, payload);
+            if (p && typeof p.catch === "function") {
+              p.catch(() => {});
+            }
+          } catch (e) {}
+        }
       }
     });
     nativePort.onDisconnect.addListener(() => {
@@ -525,8 +540,41 @@ function connectHostPort() {
 
 connectHostPort();
 
+const pendingGeoWaiters = new Map();
+let geoWaiterSeq = 0;
+
+function pruneExpiredGeoWaiters(now) {
+  for (const [key, entry] of pendingGeoWaiters.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      pendingGeoWaiters.delete(key);
+    }
+  }
+}
+
 browser.runtime.onMessage.addListener((msg, sender) => {
-  if (!msg || msg.type !== "bindTab" || !msg.contextId) return;
+  if (!msg) return;
+  if (msg.type === "registerGeoWaiter") {
+    if (sender && sender.tab && typeof sender.tab.id === "number" && sender.tab.id >= 0) {
+      pruneExpiredGeoWaiters(Date.now());
+      const tabId = sender.tab.id;
+      const frameId = typeof sender.frameId === "number" ? sender.frameId : 0;
+      const reqId = typeof msg.id === "number" ? msg.id : 0;
+      const ticket = `${tabId}:${frameId}:${reqId}:${++geoWaiterSeq}`;
+      pendingGeoWaiters.set(ticket, {
+        tabId,
+        frameId,
+        id: reqId,
+        expiresAt: Date.now() + 65000
+      });
+      return Promise.resolve({ ticket });
+    }
+    return Promise.resolve({ ticket: "" });
+  }
+  if (msg.type === "dropGeoWaiter" && typeof msg.ticket === "string") {
+    pendingGeoWaiters.delete(msg.ticket);
+    return;
+  }
+  if (msg.type !== "bindTab" || !msg.contextId) return;
   if (sender && sender.tab) {
     if (typeof sender.tab.id === "number" && sender.tab.id >= 0) {
       tabToContext[sender.tab.id] = msg.contextId;
@@ -574,6 +622,11 @@ if (browser.tabs) {
         for (let i = pendingRedirects.length - 1; i >= 0; i--) {
           if (pendingRedirects[i] && pendingRedirects[i].tabId === tabId) {
             pendingRedirects.splice(i, 1);
+          }
+        }
+        for (const [ticket, waiter] of pendingGeoWaiters.entries()) {
+          if (waiter && waiter.tabId === tabId) {
+            pendingGeoWaiters.delete(ticket);
           }
         }
       }

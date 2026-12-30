@@ -19,11 +19,19 @@
   };
 
   const cfg = Object.assign({}, defaultCfg, window.__vaultTabPreSpoof || {});
+  let geoConfigVersion = 0;
   window.addEventListener("__vaultTabCfg", (ev) => {
     try {
       if (ev && typeof ev.detail === "string") {
         const next = JSON.parse(ev.detail);
+        const geoChanged =
+          (Object.prototype.hasOwnProperty.call(next, "geoMode") && next.geoMode !== cfg.geoMode) ||
+          (Object.prototype.hasOwnProperty.call(next, "geoLatitude") && next.geoLatitude !== cfg.geoLatitude) ||
+          (Object.prototype.hasOwnProperty.call(next, "geoLongitude") && next.geoLongitude !== cfg.geoLongitude);
         Object.assign(cfg, next);
+        if (geoChanged) {
+          geoConfigVersion++;
+        }
       }
     } catch (e) {}
   });
@@ -693,8 +701,30 @@
       });
 
       let geoDecision = null;
+      let geoDecisionVersion = geoConfigVersion;
       let geoAskSeq = 0;
+      let geoAskInFlight = false;
+      let geoAskWaiters = [];
       const pendingGeoAsks = new Map();
+
+      const syncGeoDecisionVersion = () => {
+        if (geoDecisionVersion !== geoConfigVersion) {
+          geoDecisionVersion = geoConfigVersion;
+          geoDecision = null;
+        }
+      };
+
+      const flushGeoWaiters = (outcome) => {
+        const waiters = geoAskWaiters;
+        geoAskWaiters = [];
+        geoAskInFlight = false;
+        for (let i = 0; i < waiters.length; i++) {
+          try {
+            waiters[i](outcome);
+          } catch (e) {}
+        }
+      };
+
       try {
         win.addEventListener("__vaultTabGeoAnswer", (ev) => {
           try {
@@ -703,20 +733,38 @@
             const cb = pendingGeoAsks.get(payload.id);
             if (!cb) return;
             pendingGeoAsks.delete(payload.id);
-            cb(!!payload.allowed);
+            cb(payload.allowed ? "granted" : "denied");
           } catch (e) {}
         });
       } catch (e) {}
 
       const askGeoPermission = (cb) => {
+        syncGeoDecisionVersion();
+        if (geoDecision === "granted" || geoDecision === "denied") {
+          const cached = geoDecision;
+          win.setTimeout(() => cb(cached), 0);
+          return;
+        }
+        geoAskWaiters.push(cb);
+        if (geoAskInFlight) return;
+        geoAskInFlight = true;
         const id = ++geoAskSeq;
+        const reqVersion = geoConfigVersion;
         let settled = false;
-        const finish = (allowed) => {
+        let timeoutId = null;
+        const finish = (outcome) => {
           if (settled) return;
           settled = true;
           pendingGeoAsks.delete(id);
-          geoDecision = allowed ? "granted" : "denied";
-          cb(allowed);
+          if (timeoutId !== null) {
+            try { win.clearTimeout(timeoutId); } catch (e) {}
+            timeoutId = null;
+          }
+          if (reqVersion === geoConfigVersion && (outcome === "granted" || outcome === "denied")) {
+            geoDecisionVersion = reqVersion;
+            geoDecision = outcome;
+          }
+          flushGeoWaiters(outcome);
         };
         pendingGeoAsks.set(id, finish);
         const origin = (win.location && win.location.origin) ? win.location.origin : "";
@@ -725,11 +773,11 @@
             detail: JSON.stringify({ id: id, origin: origin })
           }));
         } catch (e) {
-          finish(false);
+          finish("denied");
           return;
         }
         try {
-          win.setTimeout(() => finish(false), 30000);
+          timeoutId = win.setTimeout(() => finish("timeout"), 60000);
         } catch (e) {}
       };
 
@@ -768,14 +816,18 @@
             if (watchEntry) watchEntry.timer = t;
             return;
           }
-          askGeoPermission((allowed) => {
+          askGeoPermission((outcome) => {
             if (watchEntry && watchEntry.cleared) return;
-            if (allowed) {
+            if (outcome === "granted") {
               if (typeof successCb === "function") {
                 successCb(makeGeoPosition());
               }
             } else if (typeof errorCb === "function") {
-              errorCb(makeGeoError(1, "User denied Geolocation"));
+              if (outcome === "timeout") {
+                errorCb(makeGeoError(3, "Geolocation permission request timed out"));
+              } else {
+                errorCb(makeGeoError(1, "User denied Geolocation"));
+              }
             }
           });
         };
@@ -852,6 +904,7 @@
                 return win.Promise.resolve(makePermStatus("granted"));
               }
               if (hasSpoofedGeo()) {
+                syncGeoDecisionVersion();
                 return win.Promise.resolve(makePermStatus(geoDecision || "prompt"));
               }
             }

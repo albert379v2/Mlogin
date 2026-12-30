@@ -21,14 +21,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Casino
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -36,7 +32,6 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -68,9 +63,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.browser.IpQualityClient
 import com.example.browser.ProxyAutodetectRules
-import com.example.browser.ProxyTestResult
 import com.example.browser.ProxyTester
+import kotlinx.coroutines.Job
 import com.example.data.CanvasMode
 import com.example.data.DevicePreset
 import com.example.data.GeolocationMode
@@ -205,17 +201,94 @@ fun ProfileEditorDialog(
     var password by remember(key) { mutableStateOf(initialProxy.password) }
     var showPassword by remember(key) { mutableStateOf(false) }
     var validationError by remember(key) { mutableStateOf<String?>(null) }
-    var testingProxy by remember(key) { mutableStateOf(false) }
-    var detectingProtocol by remember(key) { mutableStateOf(false) }
-    var proxyTestResult by remember(key) { mutableStateOf<ProxyTestResult?>(null) }
+    var proxyVerifyState by remember(key) { mutableStateOf<ProxyVerifyState>(ProxyVerifyState.Idle) }
+    var proxyVerifyJob by remember(key) { mutableStateOf<Job?>(null) }
     var showProxyBankPicker by remember(key) { mutableStateOf(false) }
     var showTimezonePicker by remember(key) { mutableStateOf(false) }
     var showGeolocationPicker by remember(key) { mutableStateOf(false) }
     var showLanguagePicker by remember(key) { mutableStateOf(false) }
     var bankFeedback by remember(key) { mutableStateOf<String?>(null) }
-    var autodetectTrigger by remember(key) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+
+    fun resetProxyVerification() {
+        proxyVerifyJob?.cancel()
+        proxyVerifyJob = null
+        proxyVerifyState = ProxyVerifyState.Idle
+    }
+
+    fun runProxyVerification(
+        overrideType: ProxyType = proxyType,
+        overrideHost: String = host,
+        overridePortText: String = portText,
+        overrideUsername: String = username,
+        overridePassword: String = password
+    ) {
+        val parsed = ProxyConfig.parseInput(
+            selectedType = overrideType,
+            rawHost = overrideHost,
+            rawPortText = overridePortText,
+            rawUsername = overrideUsername,
+            rawPassword = overridePassword
+        ).getOrElse { err ->
+            val msg = err.message ?: "Proxy inválido. Verifica host y puerto."
+            validationError = msg
+            proxyVerifyJob?.cancel()
+            proxyVerifyJob = null
+            proxyVerifyState = ProxyVerifyState.Failed(msg)
+            return
+        }
+        proxyType = parsed.type
+        host = parsed.host
+        portText = parsed.port.toString()
+        username = parsed.username
+        password = parsed.password
+        validationError = null
+        proxyVerifyJob?.cancel()
+        proxyVerifyState = ProxyVerifyState.Checking("Probando protocolo y salida HTTPS…")
+        proxyVerifyJob = scope.launch {
+            val detectedProtocol = ProxyTester.detectAndTest(parsed)
+            val resolvedType = detectedProtocol.detectedType
+            if (!detectedProtocol.result.ok || resolvedType == null) {
+                proxyVerifyState = ProxyVerifyState.Failed(detectedProtocol.result.message)
+                return@launch
+            }
+            val verifiedConfig = parsed.copy(type = resolvedType)
+            val autoDetected = resolvedType != parsed.type
+            proxyType = resolvedType
+            proxyVerifyState = ProxyVerifyState.Checking("Consultando país, zona horaria e idioma…")
+            val exitResult = IpQualityClient.fetchExit(verifiedConfig)
+            exitResult.fold(
+                onSuccess = { detected ->
+                    val preview = ProxyVerifyFormatting.buildPreview(
+                        currentTimezoneOverride = timezoneOverride,
+                        currentLocale = locale,
+                        geoSource = geoSource,
+                        detected = detected
+                    )
+                    proxyVerifyState = ProxyVerifyState.Ready(
+                        config = verifiedConfig,
+                        protocolAutoDetected = autoDetected,
+                        connectivityNote = detectedProtocol.result.message,
+                        detected = detected,
+                        preview = preview
+                    )
+                },
+                onFailure = { err ->
+                    proxyVerifyState = ProxyVerifyState.Ready(
+                        config = verifiedConfig,
+                        protocolAutoDetected = autoDetected,
+                        connectivityNote = detectedProtocol.result.message,
+                        detected = null,
+                        preview = null,
+                        locationWarning = "Conexión OK, pero no se pudo consultar país/zona horaria (" +
+                            (err.message ?: "error de red") +
+                            "). Puedes usar el proxy igual y ajustar esos datos abajo."
+                    )
+                }
+            )
+        }
+    }
 
     fun currentProxyOrNull(): ProxyConfig? = ProxyConfig.parseInput(
         selectedType = proxyType,
@@ -614,7 +687,7 @@ fun ProfileEditorDialog(
                                         onClick = {
                                             proxyType = type
                                             validationError = null
-                                            proxyTestResult = null
+                                            resetProxyVerification()
                                         },
                                         label = {
                                             Text(
@@ -669,10 +742,15 @@ fun ProfileEditorDialog(
                                         username = fields.username
                                         password = fields.password
                                         validationError = null
-                                        proxyTestResult = null
                                         bankFeedback = null
                                         showProxyBankPicker = false
-                                        autodetectTrigger++
+                                        runProxyVerification(
+                                            overrideType = fields.type,
+                                            overrideHost = fields.host,
+                                            overridePortText = fields.portText,
+                                            overrideUsername = fields.username,
+                                            overridePassword = fields.password
+                                        )
                                     }
                                 )
                             }
@@ -689,7 +767,7 @@ fun ProfileEditorDialog(
                                         onValueChange = {
                                             host = it
                                             validationError = null
-                                            proxyTestResult = null
+                                            resetProxyVerification()
                                         },
                                         label = { Text("Host / IP") },
                                         singleLine = true,
@@ -713,7 +791,7 @@ fun ProfileEditorDialog(
                                                         host = raw
                                                         validationError = err.message
                                                             ?: "Proxy pegado no válido."
-                                                        proxyTestResult = null
+                                                        resetProxyVerification()
                                                         return@IconButton
                                                     }
                                                     proxyType = parsed.type
@@ -722,8 +800,13 @@ fun ProfileEditorDialog(
                                                     username = parsed.username
                                                     password = parsed.password
                                                     validationError = null
-                                                    proxyTestResult = null
-                                                    autodetectTrigger++
+                                                    runProxyVerification(
+                                                        overrideType = parsed.type,
+                                                        overrideHost = parsed.host,
+                                                        overridePortText = parsed.port.toString(),
+                                                        overrideUsername = parsed.username,
+                                                        overridePassword = parsed.password
+                                                    )
                                                 },
                                                 modifier = Modifier.testTag(
                                                     "profile_proxy_paste_button"
@@ -751,7 +834,7 @@ fun ProfileEditorDialog(
                                             ) {
                                                 portText = input
                                                 validationError = null
-                                                proxyTestResult = null
+                                                resetProxyVerification()
                                             }
                                         },
                                         label = { Text("Puerto") },
@@ -768,7 +851,7 @@ fun ProfileEditorDialog(
                                     value = username,
                                     onValueChange = {
                                         username = it
-                                        proxyTestResult = null
+                                        resetProxyVerification()
                                     },
                                     label = { Text("Usuario (opcional)") },
                                     singleLine = true,
@@ -778,7 +861,7 @@ fun ProfileEditorDialog(
                                     value = password,
                                     onValueChange = {
                                         password = it
-                                        proxyTestResult = null
+                                        resetProxyVerification()
                                     },
                                     label = { Text("Contraseña (opcional)") },
                                     singleLine = true,
@@ -837,190 +920,55 @@ fun ProfileEditorDialog(
                                         )
                                     }
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            val parsed = ProxyConfig.parseInput(
-                                                selectedType = proxyType,
-                                                rawHost = host,
-                                                rawPortText = portText,
-                                                rawUsername = username,
-                                                rawPassword = password
-                                            ).getOrElse { err ->
-                                                validationError =
-                                                    err.message ?: "Proxy inválido."
-                                                proxyTestResult = null
-                                                return@OutlinedButton
-                                            }
-                                            proxyType = parsed.type
-                                            host = parsed.host
-                                            portText = parsed.port.toString()
-                                            username = parsed.username
-                                            password = parsed.password
-                                            validationError = null
-                                            proxyTestResult = null
-                                            testingProxy = true
-                                            scope.launch {
-                                                proxyTestResult = ProxyTester.test(parsed)
-                                                testingProxy = false
-                                            }
-                                        },
-                                        enabled = !testingProxy && !detectingProtocol,
-                                        border = BorderStroke(
-                                            1.dp, AmberProxy.copy(alpha = 0.6f)
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1.2f)
-                                            .testTag("profile_test_proxy_button")
-                                    ) {
-                                        if (testingProxy) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = AmberProxy
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Probando…", color = AmberProxy, maxLines = 1)
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.NetworkCheck,
-                                                contentDescription = null,
-                                                tint = AmberProxy,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Probar proxy", color = AmberProxy, maxLines = 1)
-                                        }
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            val parsed = ProxyConfig.parseInput(
-                                                selectedType = proxyType,
-                                                rawHost = host,
-                                                rawPortText = portText,
-                                                rawUsername = username,
-                                                rawPassword = password
-                                            ).getOrElse { err ->
-                                                validationError =
-                                                    err.message ?: "Proxy inválido."
-                                                proxyTestResult = null
-                                                return@OutlinedButton
-                                            }
-                                            host = parsed.host
-                                            portText = parsed.port.toString()
-                                            username = parsed.username
-                                            password = parsed.password
-                                            validationError = null
-                                            proxyTestResult = null
-                                            detectingProtocol = true
-                                            scope.launch {
-                                                val detected =
-                                                    ProxyTester.detectAndTest(parsed)
-                                                detected.detectedType?.let {
-                                                    proxyType = it
-                                                    autodetectTrigger++
-                                                }
-                                                proxyTestResult = detected.result
-                                                detectingProtocol = false
-                                            }
-                                        },
-                                        enabled = !testingProxy && !detectingProtocol,
-                                        border = BorderStroke(
-                                            1.dp, CyberTeal.copy(alpha = 0.6f)
-                                        ),
-                                        modifier = Modifier
-                                            .weight(0.9f)
-                                            .testTag("profile_detect_protocol_button")
-                                    ) {
-                                        if (detectingProtocol) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = CyberTeal
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.AutoFixHigh,
-                                                contentDescription = null,
-                                                tint = CyberTeal,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Auto", color = CyberTeal, maxLines = 1)
-                                        }
-                                    }
-                                }
-                                proxyTestResult?.let { result ->
-                                    val accent = if (result.ok) CyberTeal else CoralAlert
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = accent.copy(alpha = 0.12f),
-                                        border = BorderStroke(
-                                            1.dp, accent.copy(alpha = 0.45f)
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(
-                                                horizontal = 10.dp, vertical = 8.dp
-                                            ),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = if (result.ok) {
-                                                    Icons.Rounded.CheckCircle
-                                                } else {
-                                                    Icons.Rounded.ErrorOutline
-                                                },
-                                                contentDescription = null,
-                                                tint = accent,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text(
-                                                text = result.message,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = accent
-                                            )
-                                        }
-                                    }
-                                }
-                                AutodetectProxySection(
-                                    proxyType = proxyType,
-                                    host = host,
-                                    portText = portText,
-                                    username = username,
-                                    password = password,
-                                    testTag = "profile_autodetect_proxy_button",
-                                    autoTriggerKey = autodetectTrigger,
-                                    onParsedProxy = { parsed ->
-                                        proxyType = parsed.type
-                                        host = parsed.host
-                                        portText = parsed.port.toString()
-                                        username = parsed.username
-                                        password = parsed.password
+                                ProxyVerifySection(
+                                    state = proxyVerifyState,
+                                    onVerify = { runProxyVerification() },
+                                    onApply = { ready ->
+                                        proxyType = ready.config.type
+                                        host = ready.config.host
+                                        portText = ready.config.port.toString()
+                                        username = ready.config.username
+                                        password = ready.config.password
                                         validationError = null
-                                    },
-                                    onDetected = { detected ->
-                                        val update = ProxyAutodetectRules.applyToForm(
-                                            currentTimezoneOverride = timezoneOverride,
-                                            currentLocale = locale,
-                                            detected = detected
-                                        )
-                                        timezoneOverride = update.timezoneOverride
-                                        locale = update.locale
-                                        if (geoSource == GeolocationSource.IP_BASED &&
-                                            update.latitude != null && update.longitude != null
-                                        ) {
-                                            geoLatitude = update.latitude
-                                            geoLongitude = update.longitude
-                                            geoCityName = update.cityName
+                                        val preview = ready.preview
+                                        val summaryParts = mutableListOf<String>()
+                                        if (preview != null) {
+                                            val update = preview.formUpdate
+                                            timezoneOverride = update.timezoneOverride
+                                            if (update.localeSuggested) {
+                                                locale = update.locale
+                                            }
+                                            if (preview.appliesGeo &&
+                                                update.latitude != null && update.longitude != null
+                                            ) {
+                                                geoLatitude = update.latitude
+                                                geoLongitude = update.longitude
+                                                geoCityName = update.cityName
+                                            }
+                                            if (ready.detected?.timezone?.isNotBlank() == true) {
+                                                summaryParts += ready.detected.timezone
+                                            }
+                                            if (update.localeSuggested) {
+                                                summaryParts += update.locale.code
+                                            }
+                                            if (preview.appliesGeo && update.cityName.isNotBlank()) {
+                                                summaryParts += update.cityName
+                                            }
                                         }
-                                        update.message
-                                    }
+                                        val flag = ready.detected?.countryCode
+                                            ?.let(ProxyVerifyFormatting::countryCodeToFlag)
+                                            .orEmpty()
+                                        val title = ProxyVerifyFormatting.locationTitle(ready.detected)
+                                        proxyVerifyState = ProxyVerifyState.Applied(
+                                            config = ready.config,
+                                            title = "$title · ${ready.config.type.displayName}",
+                                            flagEmoji = flag,
+                                            summaryLine = summaryParts.joinToString(" · ")
+                                                .ifBlank { "Proxy verificado y aplicado." },
+                                            connectivityNote = ready.connectivityNote
+                                        )
+                                    },
+                                    onReset = { resetProxyVerification() }
                                 )
                                 OutlinedButton(
                                     onClick = {

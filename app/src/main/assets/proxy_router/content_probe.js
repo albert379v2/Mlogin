@@ -4,12 +4,25 @@
 
   let lastSpoof = null;
 
+  function dispatchToPage(eventName, payload) {
+    const detailStr = JSON.stringify(payload);
+    try {
+      if (typeof cloneInto === "function") {
+        const opts = cloneInto({ detail: detailStr }, window);
+        const Ctor = (window.wrappedJSObject && window.wrappedJSObject.CustomEvent) || CustomEvent;
+        window.dispatchEvent(new Ctor(eventName, opts));
+        return;
+      }
+    } catch (e) {}
+    try {
+      window.dispatchEvent(new CustomEvent(eventName, { detail: detailStr }));
+    } catch (e) {}
+  }
+
   function pushConfigUpdate(spoof) {
     if (!spoof) return;
     lastSpoof = spoof;
-    try {
-      window.dispatchEvent(new CustomEvent("__vaultTabCfg", { detail: JSON.stringify(spoof) }));
-    } catch (e) {}
+    dispatchToPage("__vaultTabCfg", spoof);
   }
 
   // Re-send latest profile config if page_shield.js initializes after probeOnce() resolved
@@ -19,25 +32,55 @@
     }
   });
 
-  // Bridge PROMPT-mode geolocation requests from MAIN world to Kotlin
+  if (browser.runtime && browser.runtime.onMessage && browser.runtime.onMessage.addListener) {
+    browser.runtime.onMessage.addListener((msg) => {
+      if (!msg || msg.type !== "geoAnswer") return;
+      dispatchToPage("__vaultTabGeoAnswer", { id: msg.id, allowed: !!msg.allowed });
+    });
+  }
+
+  // Bridge PROMPT-mode geolocation requests from MAIN world to Kotlin via a
+  // ticket registered in background.js so nativeMessagingFromContent never
+  // has to hold an async GeckoResult open while the user answers the dialog.
   window.addEventListener("__vaultTabGeoAsk", (ev) => {
     try {
       if (!ev || typeof ev.detail !== "string") return;
       const req = JSON.parse(ev.detail);
       const reply = (allowed) => {
-        try {
-          window.dispatchEvent(new CustomEvent("__vaultTabGeoAnswer", {
-            detail: JSON.stringify({ id: req.id, allowed: !!allowed })
-          }));
-        } catch (e) {}
+        dispatchToPage("__vaultTabGeoAnswer", { id: req.id, allowed: !!allowed });
       };
-      browser.runtime
-        .sendNativeMessage("proxy_router_session", {
+      const sendRequest = (ticket) => {
+        const payload = {
           type: "requestGeoPermission",
           origin: req.origin || ""
-        })
-        .then((response) => reply(!!(response && response.allowed)))
-        .catch(() => reply(false));
+        };
+        if (ticket) payload.ticket = ticket;
+        browser.runtime
+          .sendNativeMessage("proxy_router_session", payload)
+          .then((response) => {
+            if (response && response.queued === true) {
+              return;
+            }
+            if (ticket) {
+              try {
+                browser.runtime.sendMessage({ type: "dropGeoWaiter", ticket }).catch(() => {});
+              } catch (e) {}
+            }
+            reply(!!(response && response.allowed));
+          })
+          .catch(() => {
+            if (ticket) {
+              try {
+                browser.runtime.sendMessage({ type: "dropGeoWaiter", ticket }).catch(() => {});
+              } catch (e) {}
+            }
+            reply(false);
+          });
+      };
+      browser.runtime
+        .sendMessage({ type: "registerGeoWaiter", id: req.id })
+        .then((res) => sendRequest((res && typeof res.ticket === "string") ? res.ticket : ""))
+        .catch(() => sendRequest(""));
     } catch (e) {}
   });
 
