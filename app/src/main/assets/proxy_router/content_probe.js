@@ -84,6 +84,34 @@
     } catch (e) {}
   });
 
+  // Notify background.js before navigator.serviceWorker.register fetches the
+  // script so onBeforeRequest can attach filterResponseData synchronously
+  // ahead of Gecko's script bytecode cache.
+  window.addEventListener("__vaultTabSwReg", (ev) => {
+    let reqId = 0;
+    const ack = () => {
+      if (reqId) dispatchToPage("__vaultTabSwRegAck", { id: reqId });
+    };
+    try {
+      if (!ev || typeof ev.detail !== "string") return;
+      const req = JSON.parse(ev.detail);
+      reqId = Number(req && req.id) || 0;
+      if (!req || typeof req.url !== "string" || !req.url) {
+        ack();
+        return;
+      }
+      browser.runtime
+        .sendMessage({
+          type: "registerSwUrl",
+          url: req.url,
+          isModule: !!req.isModule
+        })
+        .then(ack, ack);
+    } catch (e) {
+      ack();
+    }
+  });
+
   function extractCheckMyIpSnapshot() {
     try {
       const body = document.body;

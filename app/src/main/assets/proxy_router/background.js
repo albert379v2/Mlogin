@@ -574,6 +574,26 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     pendingGeoWaiters.delete(msg.ticket);
     return;
   }
+  if (msg.type === "registerSwUrl" && typeof msg.url === "string" && msg.url) {
+    let ctxId = "";
+    if (sender && sender.tab) {
+      if (!isSharedCookieStore(sender.tab.cookieStoreId) && cookieStoreToContext[sender.tab.cookieStoreId]) {
+        ctxId = cookieStoreToContext[sender.tab.cookieStoreId];
+      } else if (typeof sender.tab.id === "number" && sender.tab.id >= 0 && tabToContext[sender.tab.id]) {
+        ctxId = tabToContext[sender.tab.id];
+      }
+      if (!ctxId && sender.tab.url) {
+        const fromTabUrl = lookupDocUrlContext(sender.tab.url);
+        if (fromTabUrl && fromTabUrl !== AMBIGUOUS_CTX) ctxId = fromTabUrl;
+      }
+    }
+    if (!ctxId && sender && sender.url) {
+      const fromSenderUrl = lookupDocUrlContext(sender.url);
+      if (fromSenderUrl && fromSenderUrl !== AMBIGUOUS_CTX) ctxId = fromSenderUrl;
+    }
+    rememberSwUrl(msg.url, ctxId, !!msg.isModule);
+    return Promise.resolve({ ok: true });
+  }
   if (msg.type !== "bindTab" || !msg.contextId) return;
   if (sender && sender.tab) {
     if (typeof sender.tab.id === "number" && sender.tab.id >= 0) {
@@ -937,14 +957,155 @@ browser.webRequest.onBeforeRequest.addListener(
   ["blocking"]
 );
 
-const pendingServiceWorkerReqs = new Map();
+const SW_URL_TTL_MS = 10 * 60 * 1000;
+const MAX_SW_URLS = 200;
+const registeredSwUrls = new Map();
+const swFilterStates = new Map();
+const swTextEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
 
-function prunePendingServiceWorkerReqs(now) {
-  for (const [reqId, entry] of pendingServiceWorkerReqs.entries()) {
-    if (!entry || entry.expiresAt <= now) {
-      pendingServiceWorkerReqs.delete(reqId);
+function pruneRegisteredSwUrls(now) {
+  for (const [key, entry] of registeredSwUrls.entries()) {
+    if (!entry || entry.expiresAt <= now || registeredSwUrls.size > MAX_SW_URLS) {
+      registeredSwUrls.delete(key);
     }
   }
+}
+
+function rememberSwUrl(rawUrl, ctxId, isModule) {
+  const normalized = normalizePendingUrl(rawUrl);
+  if (!normalized || (!normalized.startsWith("http://") && !normalized.startsWith("https://"))) {
+    return;
+  }
+  const now = Date.now();
+  pruneRegisteredSwUrls(now);
+  const prev = registeredSwUrls.get(normalized);
+  registeredSwUrls.delete(normalized);
+  registeredSwUrls.set(normalized, {
+    ctxId: ctxId || (prev && prev.ctxId) || "",
+    isModule: isModule || !!(prev && prev.isModule),
+    expiresAt: now + SW_URL_TTL_MS
+  });
+}
+
+function lookupSwUrl(rawUrl) {
+  const normalized = normalizePendingUrl(rawUrl);
+  if (!normalized) return null;
+  const entry = registeredSwUrls.get(normalized);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    registeredSwUrls.delete(normalized);
+    return null;
+  }
+  return entry;
+}
+
+function isLikelySwScriptUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ""));
+    return /\/(?:sw|service[-_]?worker)(?:[.-][^/]*)?\.m?js$/i.test(u.pathname || "");
+  } catch (e) {
+    return false;
+  }
+}
+
+function flushSwFilterState(state) {
+  if (!state || state.closed) return;
+  if (state.decision === "pending") return;
+  try {
+    if (state.decision === "inject" && !state.prepended && state.bootstrapBytes) {
+      state.prepended = true;
+      state.filter.write(state.bootstrapBytes);
+    }
+    while (state.chunks.length > 0) {
+      const chunk = state.chunks.shift();
+      if (chunk) state.filter.write(chunk);
+    }
+    if (state.stopped && !state.closed) {
+      state.closed = true;
+      state.filter.close();
+    }
+  } catch (e) {
+    state.closed = true;
+    try { state.filter.disconnect(); } catch (e2) {}
+  }
+}
+
+function releaseSwFilterState(requestId) {
+  const state = swFilterStates.get(requestId);
+  if (!state) return;
+  swFilterStates.delete(requestId);
+  if (state.decision === "pending") {
+    state.decision = "passthrough";
+    flushSwFilterState(state);
+  }
+}
+
+const CAN_FILTER_SW =
+  typeof browser.webRequest.filterResponseData === "function" &&
+  typeof globalThis.__vaultTabBuildWorkerBootstrap === "function" &&
+  swTextEncoder !== null;
+
+if (CAN_FILTER_SW) {
+  // Separate non-async onBeforeRequest listener: Gecko requires
+  // filterResponseData() to be attached synchronously here before its
+  // optimized script bytecode cache runs, including for tabId === -1.
+  browser.webRequest.onBeforeRequest.addListener(
+    (details) => {
+      if (!details || !details.requestId || details.method !== "GET") return {};
+      const regEntry = lookupSwUrl(details.url || "");
+      const likelySw = !regEntry && details.tabId < 0 && details.type === "script" && isLikelySwScriptUrl(details.url || "");
+      if (!regEntry && !likelySw) return {};
+
+      const ctxId = (regEntry && regEntry.ctxId) || resolveContextSync(details) || "";
+      if (ctxId) {
+        const spoof = spoofsByContext[ctxId];
+        if (!globalThis.__vaultTabBuildWorkerBootstrap(spoof)) {
+          return {};
+        }
+      }
+
+      try {
+        const filter = browser.webRequest.filterResponseData(details.requestId);
+        const state = {
+          ctxId,
+          matchedRegisteredSw: !!regEntry,
+          sawSwHeader: false,
+          decision: "pending",
+          bootstrapBytes: null,
+          prepended: false,
+          chunks: [],
+          stopped: false,
+          closed: false,
+          filter
+        };
+        swFilterStates.set(details.requestId, state);
+
+        filter.ondata = (event) => {
+          if (state.closed) return;
+          if (event && event.data) {
+            state.chunks.push(event.data);
+          }
+          flushSwFilterState(state);
+        };
+        filter.onstop = () => {
+          state.stopped = true;
+          if (state.decision === "pending") {
+            state.decision = "passthrough";
+          }
+          flushSwFilterState(state);
+          swFilterStates.delete(details.requestId);
+        };
+        filter.onerror = () => {
+          state.closed = true;
+          swFilterStates.delete(details.requestId);
+          try { filter.close(); } catch (e) {}
+        };
+      } catch (e) {}
+      return {};
+    },
+    { urls: ["http://*/*", "https://*/*"] },
+    ["blocking"]
+  );
 }
 
 browser.webRequest.onBeforeSendHeaders.addListener(
@@ -952,19 +1113,20 @@ browser.webRequest.onBeforeSendHeaders.addListener(
     const ctxId = resolveContextSync(details);
     const headers = details.requestHeaders || [];
 
-    // Record ServiceWorker script fetches so onHeadersReceived can prepend
-    // the profile timezone/locale/platform bootstrap into ServiceWorkerGlobalScope.
-    if (
-      ctxId &&
+    // Confirm Service-Worker: script fetches (and remember the URL so
+    // subsequent fetches attach filterResponseData inside onBeforeRequest).
+    const isSwHeader =
       details.method === "GET" &&
-      details.requestId &&
-      headers.some((h) => h.name && h.name.toLowerCase() === "service-worker" && String(h.value || "").toLowerCase() === "script")
-    ) {
-      prunePendingServiceWorkerReqs(Date.now());
-      pendingServiceWorkerReqs.set(details.requestId, {
-        ctxId,
-        expiresAt: Date.now() + 30000
-      });
+      headers.some((h) => h.name && h.name.toLowerCase() === "service-worker" && String(h.value || "").toLowerCase() === "script");
+    if (isSwHeader) {
+      rememberSwUrl(details.url || "", ctxId, false);
+      if (details.requestId) {
+        const state = swFilterStates.get(details.requestId);
+        if (state) {
+          state.sawSwHeader = true;
+          if (!state.ctxId && ctxId) state.ctxId = ctxId;
+        }
+      }
     }
 
     const spoof = ctxId ? spoofsByContext[ctxId] : null;
@@ -1005,62 +1167,40 @@ browser.webRequest.onBeforeSendHeaders.addListener(
 );
 
 if (
+  CAN_FILTER_SW &&
   browser.webRequest.onHeadersReceived &&
-  browser.webRequest.onHeadersReceived.addListener &&
-  typeof browser.webRequest.filterResponseData === "function" &&
-  typeof globalThis.__vaultTabBuildWorkerBootstrap === "function"
+  browser.webRequest.onHeadersReceived.addListener
 ) {
   browser.webRequest.onHeadersReceived.addListener(
     (details) => {
       if (!details || !details.requestId) return {};
-      const swEntry = pendingServiceWorkerReqs.get(details.requestId);
-      if (!swEntry) return {};
-      pendingServiceWorkerReqs.delete(details.requestId);
-      if (details.statusCode !== 200) return {};
-      const spoof = swEntry.ctxId ? spoofsByContext[swEntry.ctxId] : null;
-      const bootstrap = globalThis.__vaultTabBuildWorkerBootstrap(spoof);
-      if (!bootstrap) return {};
+      const state = swFilterStates.get(details.requestId);
+      if (!state) return {};
 
+      const isKnownSw = state.matchedRegisteredSw || state.sawSwHeader;
       const respHeaders = details.responseHeaders || [];
       const ctHeader = respHeaders.find((h) => h.name && h.name.toLowerCase() === "content-type");
       const contentType = ctHeader ? String(ctHeader.value || "").toLowerCase() : "";
-      if (contentType && !/javascript|ecmascript/.test(contentType)) {
-        return {};
-      }
+      const isJs200 = details.statusCode === 200 && (!contentType || /javascript|ecmascript/.test(contentType));
+      const ctxId = state.ctxId || resolveContextSync(details) || "";
+      const spoof = ctxId ? spoofsByContext[ctxId] : null;
+      const bootstrap = (isKnownSw && isJs200) ? globalThis.__vaultTabBuildWorkerBootstrap(spoof) : "";
 
-      try {
-        const filter = browser.webRequest.filterResponseData(details.requestId);
-        const encoder = new TextEncoder();
-        const prefixBytes = encoder.encode(bootstrap);
-        let prepended = false;
-        filter.ondata = (event) => {
-          if (!prepended) {
-            prepended = true;
-            filter.write(prefixBytes);
-          }
-          if (event && event.data) {
-            filter.write(event.data);
-          }
-        };
-        filter.onstop = () => {
-          if (!prepended) {
-            prepended = true;
-            filter.write(prefixBytes);
-          }
-          filter.close();
-        };
-        filter.onerror = () => {
-          try { filter.close(); } catch (e) {}
-        };
+      if (bootstrap) {
+        state.decision = "inject";
+        state.bootstrapBytes = swTextEncoder.encode(bootstrap);
+        flushSwFilterState(state);
         const filteredHeaders = respHeaders.filter(
           (h) => !(h.name && h.name.toLowerCase() === "content-length")
         );
         return filteredHeaders.length !== respHeaders.length
           ? { responseHeaders: filteredHeaders }
           : {};
-      } catch (e) {
-        return {};
       }
+
+      state.decision = "passthrough";
+      flushSwFilterState(state);
+      return {};
     },
     { urls: ["http://*/*", "https://*/*"] },
     ["blocking", "responseHeaders"]
@@ -1070,7 +1210,7 @@ if (
 if (browser.webRequest.onCompleted && browser.webRequest.onCompleted.addListener) {
   browser.webRequest.onCompleted.addListener(
     (details) => {
-      if (details && details.requestId) pendingServiceWorkerReqs.delete(details.requestId);
+      if (details && details.requestId) releaseSwFilterState(details.requestId);
     },
     { urls: ["http://*/*", "https://*/*"] }
   );
@@ -1078,7 +1218,7 @@ if (browser.webRequest.onCompleted && browser.webRequest.onCompleted.addListener
 if (browser.webRequest.onErrorOccurred && browser.webRequest.onErrorOccurred.addListener) {
   browser.webRequest.onErrorOccurred.addListener(
     (details) => {
-      if (details && details.requestId) pendingServiceWorkerReqs.delete(details.requestId);
+      if (details && details.requestId) releaseSwFilterState(details.requestId);
     },
     { urls: ["http://*/*", "https://*/*"] }
   );
