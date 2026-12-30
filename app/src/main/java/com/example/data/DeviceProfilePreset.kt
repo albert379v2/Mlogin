@@ -194,6 +194,7 @@ data class NewTabProfileConfig(
     val locale: ProfileLocale = ProfileLocale.ES_ES,
     val localeFromIp: Boolean = false,
     val timezoneOverride: String = "",
+    val timezoneFromIp: Boolean = false,
     val antiFingerprint: Boolean = true,
     val blockWebRtc: Boolean = true,
     val proxyConfig: ProxyConfig = ProxyConfig(),

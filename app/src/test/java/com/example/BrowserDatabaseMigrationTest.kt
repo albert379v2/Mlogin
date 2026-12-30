@@ -74,7 +74,7 @@ class BrowserDatabaseMigrationTest {
     fun migrationsCoverKnownVersionsContiguously() {
         val jumps = BrowserDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
         assertEquals(
-            listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11, 11 to 12, 12 to 13, 13 to 14),
+            listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11, 11 to 12, 12 to 13, 13 to 14, 14 to 15),
             jumps
         )
     }
@@ -149,6 +149,8 @@ class BrowserDatabaseMigrationTest {
             assertEquals(0, profile.screenWidthOverride)
             assertEquals(0, profile.screenHeightOverride)
             assertEquals(0f, profile.pixelRatioOverride, 0.0001f)
+            // v14 -> v15: default de zona horaria basada en IP.
+            assertEquals(false, profile.timezoneFromIp)
             db.tabProfileDao().updateFullTabConfiguration(
                 id = profile.id,
                 label = profile.label,
@@ -189,6 +191,7 @@ class BrowserDatabaseMigrationTest {
                 screenWidthOverride = 360,
                 screenHeightOverride = 800,
                 pixelRatioOverride = 3.0f,
+                timezoneFromIp = true,
                 lastAccessedAt = profile.lastAccessedAt
             )
             val updated = db.tabProfileDao().getProfileById("tab-1")!!
@@ -208,7 +211,24 @@ class BrowserDatabaseMigrationTest {
             assertEquals(360, updated.screenWidthOverride)
             assertEquals(800, updated.screenHeightOverride)
             assertEquals(3.0f, updated.pixelRatioOverride, 0.0001f)
+            assertEquals(true, updated.timezoneFromIp)
             assertTrue(updated.hasSpoofedGeo)
+            // Partial update used by pre-launch sync leaves unrelated columns intact
+            db.tabProfileDao().updateIpSyncedFields(
+                id = updated.id,
+                timezoneOverride = "Asia/Tokyo",
+                localeCode = "ja-JP",
+                geoLatitude = null,
+                geoLongitude = null,
+                geoCityName = null,
+                lastAccessedAt = updated.lastAccessedAt + 1
+            )
+            val synced = db.tabProfileDao().getProfileById("tab-1")!!
+            assertEquals("Asia/Tokyo", synced.timezoneOverride)
+            assertEquals("ja-JP", synced.localeCode)
+            assertEquals("New York, US", synced.geoCityName)
+            assertEquals(40.7128, synced.geoLatitude!!, 0.0001)
+            assertEquals("10.0.0.9", synced.proxyHost)
         } finally {
             db.close()
         }

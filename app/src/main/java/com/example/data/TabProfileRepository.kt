@@ -151,6 +151,7 @@ class TabProfileRepository(
             screenWidthOverride = HardwareRules.normalizeScreenWidth(config.screenWidthOverride),
             screenHeightOverride = HardwareRules.normalizeScreenHeight(config.screenHeightOverride),
             pixelRatioOverride = HardwareRules.normalizePixelRatio(config.pixelRatioOverride),
+            timezoneFromIp = config.timezoneFromIp,
             isOpen = isOpen,
             sortOrder = sortOrder,
             lastAccessedAt = System.currentTimeMillis()
@@ -346,6 +347,7 @@ class TabProfileRepository(
             screenWidthOverride = HardwareRules.normalizeScreenWidth(config.screenWidthOverride),
             screenHeightOverride = HardwareRules.normalizeScreenHeight(config.screenHeightOverride),
             pixelRatioOverride = HardwareRules.normalizePixelRatio(config.pixelRatioOverride),
+            timezoneFromIp = config.timezoneFromIp,
             lastAccessedAt = System.currentTimeMillis()
         )
         if (rows == 0) return null
@@ -361,6 +363,27 @@ class TabProfileRepository(
             id = tabId,
             timezoneOverride = timezoneOverride?.trim(),
             localeCode = locale?.code,
+            lastAccessedAt = System.currentTimeMillis()
+        )
+        if (rows == 0) return null
+        return dao.getProfileById(tabId)
+    }
+
+    suspend fun updateIpSyncedFields(
+        tabId: String,
+        timezoneOverride: String?,
+        localeCode: String?,
+        geoLatitude: Double?,
+        geoLongitude: Double?,
+        geoCityName: String?
+    ): TabProfileEntity? {
+        val rows = dao.updateIpSyncedFields(
+            id = tabId,
+            timezoneOverride = timezoneOverride?.trim()?.takeIf { it.isNotEmpty() },
+            localeCode = localeCode?.trim()?.takeIf { it.isNotEmpty() },
+            geoLatitude = geoLatitude,
+            geoLongitude = geoLongitude,
+            geoCityName = geoCityName?.trim(),
             lastAccessedAt = System.currentTimeMillis()
         )
         if (rows == 0) return null

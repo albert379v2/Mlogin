@@ -99,6 +99,7 @@ interface TabProfileDao {
             "screenWidthOverride = :screenWidthOverride, " +
             "screenHeightOverride = :screenHeightOverride, " +
             "pixelRatioOverride = :pixelRatioOverride, " +
+            "timezoneFromIp = :timezoneFromIp, " +
             "lastAccessedAt = :lastAccessedAt WHERE id = :id"
     )
     suspend fun updateFullTabConfiguration(
@@ -141,6 +142,7 @@ interface TabProfileDao {
         screenWidthOverride: Int = 0,
         screenHeightOverride: Int = 0,
         pixelRatioOverride: Float = 0f,
+        timezoneFromIp: Boolean = false,
         lastAccessedAt: Long
     ): Int
 
@@ -155,6 +157,26 @@ interface TabProfileDao {
         id: String,
         timezoneOverride: String?,
         localeCode: String?,
+        lastAccessedAt: Long
+    ): Int
+
+    /** Atomic partial update for pre-launch IP sync; null keeps stored value. */
+    @Query(
+        "UPDATE tab_profiles SET " +
+            "timezoneOverride = COALESCE(:timezoneOverride, timezoneOverride), " +
+            "localeCode = COALESCE(:localeCode, localeCode), " +
+            "geoLatitude = COALESCE(:geoLatitude, geoLatitude), " +
+            "geoLongitude = COALESCE(:geoLongitude, geoLongitude), " +
+            "geoCityName = COALESCE(:geoCityName, geoCityName), " +
+            "lastAccessedAt = :lastAccessedAt WHERE id = :id"
+    )
+    suspend fun updateIpSyncedFields(
+        id: String,
+        timezoneOverride: String?,
+        localeCode: String?,
+        geoLatitude: Double?,
+        geoLongitude: Double?,
+        geoCityName: String?,
         lastAccessedAt: Long
     ): Int
 

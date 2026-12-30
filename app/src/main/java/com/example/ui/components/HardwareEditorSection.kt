@@ -160,7 +160,11 @@ fun HardwareEditorSection(
                 color = SlateTextPrimary
             )
             Text(
-                text = "WebGL: $effectiveVendor · $effectiveRenderer",
+                text = if (webglMetaMode == WebglMetaMode.REAL) {
+                    "WebGL: Nativo del dispositivo"
+                } else {
+                    "WebGL: $effectiveVendor · $effectiveRenderer"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = SlateTextSecondary,
                 maxLines = 2,

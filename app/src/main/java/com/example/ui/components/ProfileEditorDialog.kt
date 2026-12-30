@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.browser.IpQualityClient
+import com.example.browser.ProfileIpSyncRules
 import com.example.browser.ProxyAutodetectRules
 import com.example.browser.ProxyTester
 import kotlinx.coroutines.Job
@@ -153,11 +154,18 @@ fun ProfileEditorDialog(
     }
     var customUa by remember(key) { mutableStateOf(tab?.customUserAgent ?: "") }
     var locale by remember(key) {
-        mutableStateOf(tab?.toProfileLocale() ?: ProfileLocale.ES_ES)
+        mutableStateOf(
+            tab?.toProfileLocale()
+                ?: ProfileIpSyncRules.systemFallbackLocale()
+                ?: ProfileLocale.ES_ES
+        )
     }
     var localeFromIp by remember(key) { mutableStateOf(tab?.localeFromIp ?: false) }
     var timezoneOverride by remember(key) {
         mutableStateOf(tab?.timezoneOverride ?: "")
+    }
+    var timezoneFromIp by remember(key) {
+        mutableStateOf(tab?.timezoneFromIp ?: false)
     }
     var geoMode by remember(key) {
         mutableStateOf(tab?.toGeolocationMode() ?: GeolocationMode.PROMPT)
@@ -337,6 +345,7 @@ fun ProfileEditorDialog(
                 locale = locale,
                 localeFromIp = localeFromIp,
                 timezoneOverride = timezoneOverride.trim(),
+                timezoneFromIp = timezoneFromIp,
                 antiFingerprint = antiFingerprint,
                 blockWebRtc = blockWebRtc,
                 proxyConfig = finalProxy,
@@ -508,11 +517,11 @@ fun ProfileEditorDialog(
                                 title = "Proxy y ubicación",
                                 value = listOf(
                                     proxySummary(),
-                                    if (timezoneOverride.isBlank() && proxyType != ProxyType.DIRECT) {
-                                        "zona sin fijar"
-                                    } else {
-                                        TimezoneCatalog.formatSummary(timezoneOverride)
-                                    },
+                                    TimezoneCatalog.formatModeSummary(
+                                        timezoneId = timezoneOverride,
+                                        fromIp = timezoneFromIp,
+                                        hasProxy = proxyType != ProxyType.DIRECT
+                                    ),
                                     if (localeFromIp) "IP (${locale.code})" else locale.code
                                 ).joinToString(" · "),
                                 onClick = { section = EditorSection.PROXY }
@@ -1019,20 +1028,24 @@ fun ProfileEditorDialog(
                             HorizontalDivider(color = HairlineBorder.copy(alpha = 0.7f))
                             SummaryRow(
                                 title = "Zona horaria",
-                                value = if (timezoneOverride.isBlank() && proxyType != ProxyType.DIRECT) {
-                                    "Sin fijar (usa sistema · toca para detectar del proxy)"
-                                } else {
-                                    TimezoneCatalog.formatSummary(timezoneOverride)
-                                },
+                                value = TimezoneCatalog.formatModeSummary(
+                                    timezoneId = timezoneOverride,
+                                    fromIp = timezoneFromIp,
+                                    hasProxy = proxyType != ProxyType.DIRECT
+                                ),
                                 onClick = { showTimezonePicker = true },
                                 modifier = Modifier.testTag("profile_timezone_row")
                             )
                             if (showTimezonePicker) {
                                 TimezonePickerSheet(
                                     currentTimezone = timezoneOverride,
+                                    currentFromIp = timezoneFromIp,
                                     proxyConfig = currentProxyOrNull(),
                                     onDismiss = { showTimezonePicker = false },
-                                    onSelectTimezone = { timezoneOverride = it },
+                                    onSave = { pickedTz, fromIp ->
+                                        timezoneOverride = pickedTz
+                                        timezoneFromIp = fromIp
+                                    },
                                     onDetectedFromIp = { detected ->
                                         val update = ProxyAutodetectRules.applyToForm(
                                             currentTimezoneOverride = timezoneOverride,

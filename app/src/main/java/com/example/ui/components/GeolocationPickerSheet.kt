@@ -173,6 +173,9 @@ fun GeolocationPickerSheet(
     val hasValidProxy = proxyConfig != null &&
         proxyConfig.type != ProxyType.DIRECT &&
         proxyConfig.isConfigured
+    val isDirectMode = proxyConfig != null &&
+        proxyConfig.type == ProxyType.DIRECT
+    val canDetect = hasValidProxy || isDirectMode
 
     var selectedMode by remember { mutableStateOf(currentMode) }
     var selectedSource by remember { mutableStateOf(currentSource) }
@@ -447,18 +450,22 @@ fun GeolocationPickerSheet(
                                     )
                                 }
                                 Text(
-                                    text = "Al pegar o cambiar un proxy, VaultTab actualizará las coordenadas automáticamente según la salida.",
+                                    text = "Al abrir el perfil, o al pegar/cambiar un proxy, VaultTab actualizará las coordenadas según la IP de salida (proxy o VPN).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SlateTextMuted
                                 )
 
-                                if (hasValidProxy) {
+                                if (canDetect) {
                                     OutlinedButton(
                                         onClick = {
                                             detecting = true
                                             feedback = null
                                             scope.launch {
-                                                val res = IpQualityClient.fetchExit(proxyConfig)
+                                                val res = if (hasValidProxy) {
+                                                    IpQualityClient.fetchExit(proxyConfig)
+                                                } else {
+                                                    IpQualityClient.fetchExitDirect()
+                                                }
                                                 detecting = false
                                                 res.fold(
                                                     onSuccess = { detected ->
@@ -485,13 +492,17 @@ fun GeolocationPickerSheet(
                                                             feedback = msg
                                                         } else {
                                                             feedbackOk = false
-                                                            feedback = "La salida del proxy no devolvió coordenadas. Elige una ciudad en Ubicación o escríbelas en Manual."
+                                                            feedback = "La salida no devolvió coordenadas. Elige una ciudad en Ubicación o escríbelas en Manual."
                                                         }
                                                     },
                                                     onFailure = { err ->
                                                         feedbackOk = false
-                                                        feedback = (err.message
-                                                            ?: "No se pudo consultar la IP del proxy.") +
+                                                        val fallbackMsg = if (hasValidProxy) {
+                                                            "No se pudo consultar la IP del proxy."
+                                                        } else {
+                                                            "No se pudo consultar la IP actual."
+                                                        }
+                                                        feedback = (err.message ?: fallbackMsg) +
                                                             " No se cambiaron las coordenadas."
                                                     }
                                                 )
@@ -510,14 +521,20 @@ fun GeolocationPickerSheet(
                                                 color = CyberTeal
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Detectando desde el proxy…", color = CyberTeal)
+                                            Text(
+                                                if (hasValidProxy) "Detectando desde el proxy…" else "Detectando IP actual…",
+                                                color = CyberTeal
+                                            )
                                         } else {
-                                            Text("Detectar desde el proxy", color = CyberTeal)
+                                            Text(
+                                                if (hasValidProxy) "Detectar desde el proxy" else "Detectar desde mi IP actual (VPN)",
+                                                color = CyberTeal
+                                            )
                                         }
                                     }
                                 } else {
                                     Text(
-                                        text = "Configura un proxy válido para detectar coordenadas automáticamente, o usa Manual / Ubicación.",
+                                        text = "Configura un proxy válido o usa modo Directo para detectar coordenadas automáticamente, o usa Manual / Ubicación.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = SlateTextSecondary
                                     )

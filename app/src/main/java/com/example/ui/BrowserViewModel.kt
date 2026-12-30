@@ -9,10 +9,13 @@ import com.example.browser.CachedHealthBundle
 import com.example.browser.CheckMyIpSnapshot
 import com.example.browser.FastIpSnapshot
 import com.example.browser.IpQualityClient
+import com.example.browser.IpSyncRoute
+import com.example.browser.ProfileIpSyncRules
 import com.example.browser.ProxyAutodetectRules
 import com.example.browser.SessionHealthEvaluator
 import com.example.browser.SessionHealthReport
 import com.example.browser.TabLiveState
+import java.util.concurrent.atomic.AtomicBoolean
 import com.example.data.BrowserDatabase
 import com.example.data.DatabaseErrorRules
 import com.example.data.BookmarkEntity
@@ -55,6 +58,13 @@ data class BatchProgressState(
     val summary: String = ""
 )
 
+/** Estado del paso previo "Preparando perfil…" antes de abrir/recargar. */
+data class PreparingProfileState(
+    val profileId: String,
+    val label: String,
+    val detail: String
+)
+
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = BrowserDatabase.getInstance(application)
@@ -86,6 +96,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val statusMessageFlow = MutableStateFlow<String?>(null)
     private val initializedFlow = MutableStateFlow(false)
     private val databaseErrorFlow = MutableStateFlow<String?>(null)
+    private val preparingProfileFlow = MutableStateFlow<PreparingProfileState?>(null)
+    val preparingProfile: StateFlow<PreparingProfileState?> = preparingProfileFlow.asStateFlow()
+    private var preparingJob: Job? = null
+    private var pendingSkipPrepare: (() -> Unit)? = null
 
     // Serializes navigation persistence in event order: location/title
     // callbacks fire rapidly and each used to launch an unordered
@@ -461,6 +475,123 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         findInPageFlow.value = FindInPageState()
     }
 
+    /**
+     * Opens a tab from the grid. If the tab has not been launched yet in this
+     * session AND has any "Basado en IP" setting, resolves exit IP data first
+     * ("Preparando perfil…") before activating the GeckoView session. Switching
+     * between already-launched tabs stays instant.
+     */
+    fun selectAndPrepareTab(
+        tab: TabProfileEntity,
+        onReady: (TabProfileEntity) -> Unit
+    ) {
+        val needsFirstLaunchSync = tab.id !in launchedTabIdsFlow.value &&
+            ProfileIpSyncRules.needsIpSync(tab)
+        if (!needsFirstLaunchSync) {
+            selectTab(tab.id)
+            onReady(tab)
+            return
+        }
+        runWithPreLaunchSync(tab) { prepared ->
+            selectTab(prepared.id)
+            onReady(prepared)
+        }
+    }
+
+    fun skipPreparingProfile() {
+        val skip = pendingSkipPrepare ?: return
+        pendingSkipPrepare = null
+        preparingJob?.cancel()
+        preparingJob = null
+        preparingProfileFlow.value = null
+        skip()
+    }
+
+    private fun runWithPreLaunchSync(
+        profile: TabProfileEntity,
+        onComplete: (TabProfileEntity) -> Unit
+    ) {
+        preparingJob?.cancel()
+        val finished = AtomicBoolean(false)
+        val finishOnce: (TabProfileEntity) -> Unit = { result ->
+            if (finished.compareAndSet(false, true)) {
+                pendingSkipPrepare = null
+                preparingProfileFlow.value = null
+                onComplete(result)
+            }
+        }
+        if (!ProfileIpSyncRules.needsIpSync(profile)) {
+            finishOnce(profile)
+            return
+        }
+        val proxy = profile.toProxyConfig()
+        val route = ProfileIpSyncRules.routeFor(proxy)
+        if (route == IpSyncRoute.PROXY_INVALID) {
+            statusMessageFlow.value =
+                "Proxy incompleto en \"${profile.label}\": no se consultó la IP."
+            finishOnce(profile)
+            return
+        }
+        val detail = if (route == IpSyncRoute.PROXY) {
+            "Sincronizando idioma, zona y ubicación con el proxy…"
+        } else {
+            "Sincronizando idioma, zona y ubicación con tu IP actual (VPN)…"
+        }
+        pendingSkipPrepare = { finishOnce(profile) }
+        preparingProfileFlow.value = PreparingProfileState(
+            profileId = profile.id,
+            label = profile.label,
+            detail = detail
+        )
+        preparingJob = viewModelScope.launch {
+            val resolved = resolveAndPersistIpSync(profile, proxy, route)
+            if (finished.get()) return@launch
+            finishOnce(resolved)
+        }
+    }
+
+    private suspend fun resolveAndPersistIpSync(
+        profile: TabProfileEntity,
+        proxy: ProxyConfig,
+        route: IpSyncRoute
+    ): TabProfileEntity {
+        val exitResult = when (route) {
+            IpSyncRoute.PROXY -> IpQualityClient.fetchExit(proxy)
+            IpSyncRoute.DIRECT_OR_VPN -> IpQualityClient.fetchExitDirect()
+            IpSyncRoute.PROXY_INVALID -> return profile
+        }
+        val resolution = exitResult.fold(
+            onSuccess = { detected ->
+                ProfileIpSyncRules.resolveFromExit(profile, detected)
+            },
+            onFailure = {
+                if (route == IpSyncRoute.DIRECT_OR_VPN) {
+                    val fallback = ProfileIpSyncRules.resolveSystemFallback(profile)
+                    statusMessageFlow.value =
+                        "Sin respuesta al consultar la IP actual; usando valores del sistema."
+                    fallback
+                } else {
+                    statusMessageFlow.value =
+                        "No se pudo consultar la IP del proxy; usando los últimos datos guardados."
+                    return profile
+                }
+            }
+        )
+        if (!resolution.hasUpdates) return profile
+        val updated = repository.updateIpSyncedFields(
+            tabId = profile.id,
+            timezoneOverride = resolution.timezoneOverride,
+            localeCode = resolution.localeCode,
+            geoLatitude = resolution.geoLatitude,
+            geoLongitude = resolution.geoLongitude,
+            geoCityName = resolution.geoCityName
+        ) ?: profile
+        if (resolution.summary.isNotBlank()) {
+            statusMessageFlow.value = "Perfil sincronizado: ${resolution.summary}"
+        }
+        return updated
+    }
+
     fun setTabGridVisible(visible: Boolean) {
         showTabGridFlow.value = visible
         if (visible) {
@@ -538,11 +669,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 statusMessageFlow.value = getApplication<Application>().getString(R.string.tab_limit_reached)
                 return@launch
             }
-            activeTabIdFlow.value = created.id
-            launchedTabIdsFlow.update { it + created.id }
-            showTabGridFlow.value = false
-            findInPageFlow.value = FindInPageState()
-            onCreated(created)
+            if (ProfileIpSyncRules.needsIpSync(created)) {
+                runWithPreLaunchSync(created) { prepared ->
+                    activeTabIdFlow.value = prepared.id
+                    launchedTabIdsFlow.update { it + prepared.id }
+                    showTabGridFlow.value = false
+                    findInPageFlow.value = FindInPageState()
+                    onCreated(prepared)
+                }
+            } else {
+                activeTabIdFlow.value = created.id
+                launchedTabIdsFlow.update { it + created.id }
+                showTabGridFlow.value = false
+                findInPageFlow.value = FindInPageState()
+                onCreated(created)
+            }
         }
     }
 
@@ -615,8 +756,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val updated = repository.updateFullTabConfiguration(tabId, config)
             editingTabFlow.value = null
             if (updated != null) {
-                statusMessageFlow.value = "Perfil \"${updated.label}\" actualizado"
-                onSaved(updated)
+                if (ProfileIpSyncRules.needsIpSync(updated)) {
+                    runWithPreLaunchSync(updated) { prepared ->
+                        statusMessageFlow.value = "Perfil \"${prepared.label}\" actualizado"
+                        onSaved(prepared)
+                    }
+                } else {
+                    statusMessageFlow.value = "Perfil \"${updated.label}\" actualizado"
+                    onSaved(updated)
+                }
             }
         }
     }
@@ -921,6 +1069,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 latest.localeCode == profile.localeCode &&
                 latest.localeFromIp == profile.localeFromIp &&
                 latest.timezoneOverride == profile.timezoneOverride &&
+                latest.timezoneFromIp == profile.timezoneFromIp &&
                 latest.devicePreset == profile.devicePreset &&
                 latest.antiFingerprint == profile.antiFingerprint &&
                 latest.blockWebRtc == profile.blockWebRtc &&
@@ -1179,10 +1328,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             repository.loadThumbnail(restored.profileDirName)?.let { bmp ->
                 thumbnailsFlow.update { it + (restored.id to bmp) }
             }
-            activeTabIdFlow.value = restored.id
-            launchedTabIdsFlow.update { it + restored.id }
-            showTabGridFlow.value = false
-            onRestored(restored)
+            if (ProfileIpSyncRules.needsIpSync(restored)) {
+                runWithPreLaunchSync(restored) { prepared ->
+                    activeTabIdFlow.value = prepared.id
+                    launchedTabIdsFlow.update { it + prepared.id }
+                    showTabGridFlow.value = false
+                    onRestored(prepared)
+                }
+            } else {
+                activeTabIdFlow.value = restored.id
+                launchedTabIdsFlow.update { it + restored.id }
+                showTabGridFlow.value = false
+                onRestored(restored)
+            }
         }
     }
 

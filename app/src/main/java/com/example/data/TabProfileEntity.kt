@@ -86,7 +86,9 @@ data class TabProfileEntity(
     val customWebglRenderer: String = "",
     val screenWidthOverride: Int = 0,
     val screenHeightOverride: Int = 0,
-    val pixelRatioOverride: Float = 0f
+    val pixelRatioOverride: Float = 0f,
+    // v15: modo "Basada en IP" para zona horaria (se sincroniza antes de abrir).
+    val timezoneFromIp: Boolean = false
 ) {
     fun toProxyConfig(): ProxyConfig = ProxyConfig(
         type = ProxyType.fromString(proxyType),

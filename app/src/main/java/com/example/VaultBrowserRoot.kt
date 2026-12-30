@@ -7,14 +7,23 @@ import android.content.Intent
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -30,6 +39,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -54,9 +65,14 @@ import com.example.ui.components.SessionHealthDialog
 import com.example.ui.components.SitePermissionDialog
 import com.example.ui.components.TabManagerGridScreen
 import com.example.ui.components.WebPromptDialogHost
+import com.example.ui.theme.CyberTeal
 import com.example.ui.theme.ElevatedContainer
+import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.MidnightSurface
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.SlateTextMuted
 import com.example.ui.theme.SlateTextPrimary
+import com.example.ui.theme.SlateTextSecondary
 import kotlinx.coroutines.launch
 
 @Composable
@@ -88,6 +104,7 @@ internal fun VaultBrowserRoot(
     val profileTemplates by viewModel.profileTemplates.collectAsStateWithLifecycle()
     val showTemplates by viewModel.showTemplates.collectAsStateWithLifecycle()
     val batchState by viewModel.batchState.collectAsStateWithLifecycle()
+    val preparingProfile by viewModel.preparingProfile.collectAsStateWithLifecycle()
     val activeTab = uiState.activeTab
     val activeLiveState = activeTab?.let { uiState.liveStates[it.id] } ?: TabLiveState()
     // Fullscreen DOM de la pestaña visible: sin barra superior y con las
@@ -382,11 +399,12 @@ internal fun VaultBrowserRoot(
                     thumbnails = uiState.thumbnails,
                     canCreateNewTab = uiState.canCreateNewTab,
                     onSelectTab = { tab ->
-                        viewModel.selectTab(tab.id)
-                        engineManager.ensureTabSession(tab, activity, makeActive = true)
-                        engineManager.setVisibleTab(tab.id, false)
-                        viewModel.ensureInitialHealthCheckIfNeeded(tab) { target ->
-                            engineManager.runBackgroundCheckMyIp(target, activity)
+                        viewModel.selectAndPrepareTab(tab) { prepared ->
+                            engineManager.ensureTabSession(prepared, activity, makeActive = true)
+                            engineManager.setVisibleTab(prepared.id, false)
+                            viewModel.ensureInitialHealthCheckIfNeeded(prepared) { target ->
+                                engineManager.runBackgroundCheckMyIp(target, activity)
+                            }
                         }
                     },
                     onCreateNewTab = {
@@ -790,6 +808,57 @@ internal fun VaultBrowserRoot(
                 prompt = prompt,
                 onFinished = { onWebPromptFinished(prompt) }
             )
+        }
+
+        // Pre-launch overlay while resolving "Basado en IP" settings before opening the page
+        preparingProfile?.let { state ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ObsidianBg.copy(alpha = 0.78f))
+                    .testTag("preparing_profile_overlay"),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MidnightSurface,
+                    border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.8f)),
+                    modifier = Modifier
+                        .padding(horizontal = 32.dp)
+                        .widthIn(max = 320.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = CyberTeal,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = "Preparando \"${state.label}\"…",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SlateTextPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = state.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SlateTextSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        TextButton(
+                            onClick = { viewModel.skipPreparingProfile() },
+                            modifier = Modifier.testTag("preparing_profile_skip_button")
+                        ) {
+                            Text("Omitir", color = SlateTextMuted)
+                        }
+                    }
+                }
+            }
         }
 
         SnackbarHost(

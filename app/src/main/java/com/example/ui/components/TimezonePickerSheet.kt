@@ -153,6 +153,24 @@ object TimezoneCatalog {
         val offsetMin = tz.getOffset(referenceTimeMs) / 60_000
         return "${formatOffset(offsetMin)} ${formatDisplayName(trimmed)}"
     }
+
+    fun formatModeSummary(
+        timezoneId: String,
+        fromIp: Boolean,
+        hasProxy: Boolean = false,
+        referenceTimeMs: Long = System.currentTimeMillis()
+    ): String {
+        val trimmed = timezoneId.trim()
+        return when {
+            fromIp && trimmed.isNotEmpty() ->
+                "Basada en IP · ${formatSummary(trimmed, referenceTimeMs)}"
+            fromIp ->
+                "Basada en IP · pendiente de detectar"
+            trimmed.isEmpty() && hasProxy ->
+                "Sin fijar (usa sistema · toca para detectar del proxy)"
+            else -> formatSummary(trimmed, referenceTimeMs)
+        }
+    }
 }
 
 private enum class TimezoneMode { IP_BASED, CUSTOM }
@@ -161,9 +179,10 @@ private enum class TimezoneMode { IP_BASED, CUSTOM }
 @Composable
 fun TimezonePickerSheet(
     currentTimezone: String,
+    currentFromIp: Boolean,
     proxyConfig: ProxyConfig?,
     onDismiss: () -> Unit,
-    onSelectTimezone: (String) -> Unit,
+    onSave: (timezone: String, fromIp: Boolean) -> Unit,
     onDetectedFromIp: (DetectedProxyExit) -> String
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -171,9 +190,10 @@ fun TimezonePickerSheet(
     val allOptions = remember { TimezoneCatalog.buildOptions() }
     var mode by remember {
         mutableStateOf(
-            if (currentTimezone.isBlank()) TimezoneMode.IP_BASED else TimezoneMode.CUSTOM
+            if (currentFromIp) TimezoneMode.IP_BASED else TimezoneMode.CUSTOM
         )
     }
+    var selectedTimezone by remember { mutableStateOf(currentTimezone) }
     var search by remember { mutableStateOf("") }
     var detecting by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
@@ -202,7 +222,7 @@ fun TimezonePickerSheet(
                 color = SlateTextPrimary
             )
             Text(
-                text = "Define la zona horaria que verán los sitios web. Puedes detectarla desde tu proxy o elegirla manualmente.",
+                text = "Define la zona horaria que verán los sitios web. En modo Basada en IP se sincronizará automáticamente al abrir el perfil (con proxy o VPN).",
                 style = MaterialTheme.typography.bodySmall,
                 color = SlateTextSecondary
             )
@@ -265,6 +285,9 @@ fun TimezonePickerSheet(
                 val hasValidProxy = proxyConfig != null &&
                     proxyConfig.type != ProxyType.DIRECT &&
                     proxyConfig.isConfigured
+                val isDirectMode = proxyConfig != null &&
+                    proxyConfig.type == ProxyType.DIRECT
+                val canDetect = hasValidProxy || isDirectMode
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -283,51 +306,68 @@ fun TimezonePickerSheet(
                             Icon(
                                 imageVector = Icons.Rounded.Public,
                                 contentDescription = null,
-                                tint = if (hasValidProxy) CyberTeal else AmberProxy,
+                                tint = if (canDetect) CyberTeal else AmberProxy,
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(
-                                text = if (hasValidProxy) {
-                                    "Proxy activo: ${proxyConfig.summaryLabel()}"
-                                } else {
-                                    "Este perfil no tiene un proxy válido configurado."
+                                text = when {
+                                    hasValidProxy -> "Proxy activo: ${proxyConfig.summaryLabel()}"
+                                    isDirectMode -> "Modo Directo (detecta tu IP actual / VPN)"
+                                    else -> "Proxy incompleto: completa host y puerto para detectar."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SlateTextPrimary
                             )
                         }
                         Text(
-                            text = "Actual: ${TimezoneCatalog.formatSummary(currentTimezone)}",
+                            text = if (selectedTimezone.isBlank()) {
+                                "Zona actual: pendiente de detectar al abrir el perfil"
+                            } else {
+                                "Zona actual: ${TimezoneCatalog.formatSummary(selectedTimezone)}"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = SlateTextSecondary
                         )
-                        if (hasValidProxy) {
-                            Button(
+                        Text(
+                            text = "Al abrir o iniciar el perfil, VaultTab actualizará la zona horaria según la IP de salida de ese momento.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SlateTextMuted
+                        )
+                        if (canDetect) {
+                            OutlinedButton(
                                 onClick = {
                                     detecting = true
                                     feedback = null
                                     scope.launch {
-                                        val res = IpQualityClient.fetchExit(proxyConfig)
+                                        val res = if (hasValidProxy) {
+                                            IpQualityClient.fetchExit(proxyConfig)
+                                        } else {
+                                            IpQualityClient.fetchExitDirect()
+                                        }
                                         detecting = false
                                         res.fold(
                                             onSuccess = { detected ->
+                                                if (detected.timezone.isNotBlank()) {
+                                                    selectedTimezone = detected.timezone
+                                                }
                                                 feedbackOk = true
                                                 feedback = onDetectedFromIp(detected)
                                             },
                                             onFailure = { err ->
                                                 feedbackOk = false
-                                                feedback = (err.message
-                                                    ?: "No se pudo consultar la IP del proxy.") +
+                                                val sourceLabel = if (hasValidProxy) {
+                                                    "No se pudo consultar la IP del proxy."
+                                                } else {
+                                                    "No se pudo consultar la IP actual."
+                                                }
+                                                feedback = (err.message ?: sourceLabel) +
                                                     " No se cambió la zona."
                                             }
                                         )
                                     }
                                 },
                                 enabled = !detecting,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = CyberTeal,
-                                    contentColor = ObsidianBg
-                                ),
+                                border = BorderStroke(1.dp, CyberTeal.copy(alpha = 0.6f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("tz_detect_from_proxy_button")
@@ -336,18 +376,40 @@ fun TimezonePickerSheet(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
-                                        color = ObsidianBg
+                                        color = CyberTeal
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Detectando desde el proxy…")
+                                    Text(
+                                        if (hasValidProxy) "Detectando desde el proxy…" else "Detectando IP actual…",
+                                        color = CyberTeal
+                                    )
                                 } else {
-                                    Text("Detectar zona desde el proxy")
+                                    Text(
+                                        if (hasValidProxy) "Detectar zona desde el proxy" else "Detectar zona desde mi IP actual (VPN)",
+                                        color = CyberTeal
+                                    )
                                 }
                             }
                         }
+                        Button(
+                            onClick = {
+                                onSave(selectedTimezone, true)
+                                onDismiss()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CyberTeal,
+                                contentColor = ObsidianBg
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("tz_save_ip_based_button")
+                        ) {
+                            Text("Guardar basada en IP", fontWeight = FontWeight.SemiBold)
+                        }
                         OutlinedButton(
                             onClick = {
-                                onSelectTimezone("")
+                                onSave("", false)
                                 onDismiss()
                             },
                             modifier = Modifier
@@ -448,7 +510,7 @@ fun TimezonePickerSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        onSelectTimezone(option.id)
+                                        onSave(option.id, false)
                                         onDismiss()
                                     }
                                     .testTag("tz_option_${option.id}")

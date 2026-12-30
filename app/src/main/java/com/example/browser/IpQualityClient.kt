@@ -107,57 +107,99 @@ object IpQualityClient {
                     )
                 )
             }
-            val sources: List<Pair<String, (String) -> DetectedProxyExit>> = listOf(
-                "ipwho.is" to { body ->
-                    val json = JSONObject(body)
-                    val snap = parseIpWhoJson(body, latencyMs = 0L)
-                    DetectedProxyExit(
-                        ip = snap.ip,
-                        country = snap.country,
-                        countryCode = snap.countryCode,
-                        city = snap.city,
-                        timezone = snap.timezone,
-                        latitude = snap.latitude,
-                        longitude = snap.longitude,
-                        region = json.optString("region").trim(),
-                        regionCode = json.optString("region_code").trim()
-                    )
-                },
-                "worker.freeipapi.app" to { body -> parseFreeIpApiJson(body) },
-                "ipapi.co" to { body -> parseIpApiCoJson(body) }
+            fetchExitWithConfig(
+                config = config,
+                connectTimeoutMs = CONNECT_TIMEOUT_MS,
+                readTimeoutMs = READ_TIMEOUT_MS,
+                failureContext = "por el proxy"
             )
-            val paths = mapOf(
-                "ipwho.is" to "/",
-                "worker.freeipapi.app" to "/",
-                "ipapi.co" to "/json/"
-            )
-            var lastError: Throwable? = null
-            for ((host, parser) in sources) {
-                val attempt = runCatching {
-                    val body = httpGetViaProxy(
-                        config = config,
-                        host = host,
-                        port = 443,
-                        path = paths.getValue(host),
-                        useTls = true
-                    )
-                    parser(body)
-                }
-                attempt.onSuccess { return@withContext Result.success(it) }
-                lastError = attempt.exceptionOrNull()
+        }
+
+    /**
+     * Explicit exit lookup over the device's current network (including any
+     * active system-wide VPN on Android). Intended ONLY for profiles whose
+     * proxyType is explicitly [ProxyType.DIRECT]. Callers must NEVER invoke
+     * this for proxy profiles or incomplete/invalid proxy configs.
+     */
+    suspend fun fetchExitDirect(
+        connectTimeoutMs: Int = 3500,
+        readTimeoutMs: Int = 4000
+    ): Result<DetectedProxyExit> = withContext(Dispatchers.IO) {
+        fetchExitWithConfig(
+            config = ProxyConfig(type = ProxyType.DIRECT),
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+            failureContext = "de la conexión actual"
+        )
+    }
+
+    private fun fetchExitWithConfig(
+        config: ProxyConfig,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        failureContext: String
+    ): Result<DetectedProxyExit> {
+        val sources: List<Pair<String, (String) -> DetectedProxyExit>> = listOf(
+            "ipwho.is" to { body ->
+                val json = JSONObject(body)
+                val snap = parseIpWhoJson(body, latencyMs = 0L)
+                DetectedProxyExit(
+                    ip = snap.ip,
+                    country = snap.country,
+                    countryCode = snap.countryCode,
+                    city = snap.city,
+                    timezone = snap.timezone,
+                    latitude = snap.latitude,
+                    longitude = snap.longitude,
+                    region = json.optString("region").trim(),
+                    regionCode = json.optString("region_code").trim()
+                )
+            },
+            "worker.freeipapi.app" to { body -> parseFreeIpApiJson(body) },
+            "ipapi.co" to { body -> parseIpApiCoJson(body) }
+        )
+        val paths = mapOf(
+            "ipwho.is" to "/",
+            "worker.freeipapi.app" to "/",
+            "ipapi.co" to "/json/"
+        )
+        var lastError: Throwable? = null
+        for ((host, parser) in sources) {
+            val attempt = runCatching {
+                val body = httpGetViaProxy(
+                    config = config,
+                    host = host,
+                    port = 443,
+                    path = paths.getValue(host),
+                    useTls = true,
+                    connectTimeoutMs = connectTimeoutMs,
+                    readTimeoutMs = readTimeoutMs
+                )
+                parser(body)
             }
-            val err = lastError
-            val msg = when (err) {
-                is UnknownHostException ->
+            attempt.onSuccess { return Result.success(it) }
+            lastError = attempt.exceptionOrNull()
+        }
+        val err = lastError
+        val msg = when (err) {
+            is UnknownHostException ->
+                if (config.type == ProxyType.DIRECT) {
+                    "No se pudo resolver el servicio de IP. Revisa tu conexión o VPN."
+                } else {
                     "No se pudo resolver el host del proxy o de los servicios IP."
-                is SocketTimeoutException ->
+                }
+            is SocketTimeoutException ->
+                if (config.type == ProxyType.DIRECT) {
+                    "Tiempo de espera agotado al consultar la IP actual."
+                } else {
                     "Tiempo de espera agotado al consultar la salida por el proxy. " +
                         "Verifica que el proxy esté activo."
-                else -> err?.localizedMessage?.take(140)
-                    ?: "No se pudo consultar la salida por el proxy."
-            }
-            Result.failure(Exception(msg, err))
+                }
+            else -> err?.localizedMessage?.take(140)
+                ?: "No se pudo consultar la salida $failureContext."
         }
+        return Result.failure(Exception(msg, err))
+    }
 
     private fun JSONObject.optValidCoord(key: String, min: Double, max: Double): Double? {
         if (!has(key) || isNull(key)) return null
@@ -246,7 +288,9 @@ object IpQualityClient {
         host: String,
         port: Int,
         path: String,
-        useTls: Boolean
+        useTls: Boolean,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = READ_TIMEOUT_MS
     ): String {
         if (config.isInvalid) {
             throw IllegalStateException(
@@ -256,14 +300,14 @@ object IpQualityClient {
         val socket: Socket = when {
             config.type == ProxyType.DIRECT -> {
                 val raw = Socket()
-                raw.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-                raw.soTimeout = READ_TIMEOUT_MS
+                raw.connect(InetSocketAddress(host, port), connectTimeoutMs)
+                raw.soTimeout = readTimeoutMs
                 if (useTls) wrapTls(raw, host, port) else raw
             }
             config.type == ProxyType.HTTP || config.type == ProxyType.HTTPS -> {
                 val raw = Socket()
-                raw.connect(InetSocketAddress(config.host, config.port), CONNECT_TIMEOUT_MS)
-                raw.soTimeout = READ_TIMEOUT_MS
+                raw.connect(InetSocketAddress(config.host, config.port), connectTimeoutMs)
+                raw.soTimeout = readTimeoutMs
                 val proxySocket = if (config.type == ProxyType.HTTPS) {
                     wrapTls(raw, config.host, config.port)
                 } else {

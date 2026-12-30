@@ -101,6 +101,9 @@ fun LanguagePickerSheet(
     val hasValidProxy = proxyConfig != null &&
         proxyConfig.type != ProxyType.DIRECT &&
         proxyConfig.isConfigured
+    val isDirectMode = proxyConfig != null &&
+        proxyConfig.type == ProxyType.DIRECT
+    val canDetect = hasValidProxy || isDirectMode
 
     var mode by remember {
         mutableStateOf(if (currentFromIp) LanguageSheetMode.IP_BASED else LanguageSheetMode.CUSTOM)
@@ -132,7 +135,7 @@ fun LanguagePickerSheet(
                 color = SlateTextPrimary
             )
             Text(
-                text = "Define el idioma y la cabecera Accept-Language que verán los sitios web. Puedes basarlo en la IP del proxy o elegirlo manualmente.",
+                text = "Define el idioma y la cabecera Accept-Language que verán los sitios web. En modo Basado en IP se sincronizará automáticamente al abrir el perfil (con proxy o VPN).",
                 style = MaterialTheme.typography.bodySmall,
                 color = SlateTextSecondary
             )
@@ -219,14 +222,14 @@ fun LanguagePickerSheet(
                             Icon(
                                 imageVector = Icons.Rounded.Language,
                                 contentDescription = null,
-                                tint = if (hasValidProxy) CyberTeal else AmberProxy,
+                                tint = if (canDetect) CyberTeal else AmberProxy,
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(
-                                text = if (hasValidProxy) {
-                                    "Proxy activo: ${proxyConfig.summaryLabel()}"
-                                } else {
-                                    "Este perfil no tiene un proxy válido configurado."
+                                text = when {
+                                    hasValidProxy -> "Proxy activo: ${proxyConfig.summaryLabel()}"
+                                    isDirectMode -> "Modo Directo (detecta tu IP actual / VPN)"
+                                    else -> "Proxy incompleto: completa host y puerto para detectar."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SlateTextPrimary
@@ -238,17 +241,21 @@ fun LanguagePickerSheet(
                             color = SlateTextSecondary
                         )
                         Text(
-                            text = "Al pegar o cambiar un proxy, VaultTab actualizará el idioma automáticamente según el país de salida.",
+                            text = "Al abrir o iniciar el perfil, VaultTab actualizará el idioma automáticamente según la IP de salida de ese momento.",
                             style = MaterialTheme.typography.bodySmall,
                             color = SlateTextMuted
                         )
-                        if (hasValidProxy) {
+                        if (canDetect) {
                             OutlinedButton(
                                 onClick = {
                                     detecting = true
                                     feedback = null
                                     scope.launch {
-                                        val res = IpQualityClient.fetchExit(proxyConfig)
+                                        val res = if (hasValidProxy) {
+                                            IpQualityClient.fetchExit(proxyConfig)
+                                        } else {
+                                            IpQualityClient.fetchExitDirect()
+                                        }
                                         detecting = false
                                         res.fold(
                                             onSuccess = { detected ->
@@ -263,8 +270,12 @@ fun LanguagePickerSheet(
                                             },
                                             onFailure = { err ->
                                                 feedbackOk = false
-                                                feedback = (err.message
-                                                    ?: "No se pudo consultar la IP del proxy.") +
+                                                val sourceLabel = if (hasValidProxy) {
+                                                    "No se pudo consultar la IP del proxy."
+                                                } else {
+                                                    "No se pudo consultar la IP actual."
+                                                }
+                                                feedback = (err.message ?: sourceLabel) +
                                                     " No se cambió el idioma."
                                             }
                                         )
@@ -283,9 +294,15 @@ fun LanguagePickerSheet(
                                         color = CyberTeal
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Detectando desde el proxy…", color = CyberTeal)
+                                    Text(
+                                        if (hasValidProxy) "Detectando desde el proxy…" else "Detectando IP actual…",
+                                        color = CyberTeal
+                                    )
                                 } else {
-                                    Text("Detectar idioma desde el proxy", color = CyberTeal)
+                                    Text(
+                                        if (hasValidProxy) "Detectar idioma desde el proxy" else "Detectar idioma desde mi IP actual (VPN)",
+                                        color = CyberTeal
+                                    )
                                 }
                             }
                         }
