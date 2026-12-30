@@ -7,11 +7,15 @@
     blockWebRtc: true,
     hardwareConcurrency: 8,
     webglVendor: "Qualcomm",
-    webglRenderer: "Adreno (TM) 650",
+    webglRenderer: "Adreno (TM) 650, or similar",
     seed: 0,
     geoMode: "PROMPT",
     geoLatitude: null,
-    geoLongitude: null
+    geoLongitude: null,
+    canvasMode: "REAL",
+    webglImageMode: "REAL",
+    webglMetaMode: "MASK",
+    audioMode: "NOISE"
   };
 
   const cfg = Object.assign({}, defaultCfg, window.__vaultTabPreSpoof || {});
@@ -47,6 +51,28 @@
       const delta = rng() > 0.5 ? 1 : -1;
       const cur = data[pIdx + channel];
       data[pIdx + channel] = cur === 255 ? 254 : (cur === 0 ? 1 : cur + delta);
+    }
+  }
+
+  function formatFirefoxRenderer(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return "";
+    return /,\s*or similar$/i.test(trimmed) ? trimmed : `${trimmed}, or similar`;
+  }
+
+  function applyDeterministicPixelNoise(pixels, seed, width, height) {
+    if (!pixels || typeof pixels.length !== "number" || pixels.length < 4) return;
+    const totalPixels = Math.floor(pixels.length / 4);
+    if (totalPixels <= 0) return;
+    const rng = mulberry32((Number(seed) ^ ((width || 1) * 2654435761) ^ ((height || 1) * 83492791)) >>> 0);
+    const steps = Math.min(16, totalPixels);
+    for (let i = 0; i < steps; i++) {
+      const pIdx = Math.floor(rng() * totalPixels) * 4;
+      if (pixels[pIdx + 3] === 0) continue;
+      const channel = Math.floor(rng() * 3);
+      const delta = rng() > 0.5 ? 1 : -1;
+      const cur = pixels[pIdx + channel];
+      pixels[pIdx + channel] = cur === 255 ? 254 : (cur === 0 ? 1 : cur + delta);
     }
   }
 
@@ -473,28 +499,64 @@
         (cfg.antiFingerprint && cfg.pixelRatio > 0) ? cfg.pixelRatio : (orig && orig.get ? orig.get.call(self) : 2.75)
       );
 
-      // WebGL Vendor / Renderer
+      // WebGL Vendor / Renderer (Firefox reports ", or similar" on both
+      // gl.RENDERER (7937) and UNMASKED_RENDERER_WEBGL (37446), and keeps
+      // gl.VENDOR (7936) as "Mozilla").
       const patchWebGL = (Proto) => {
-        if (!Proto || !Proto.prototype || !Proto.prototype.getParameter) return;
-        const origGetParam = Proto.prototype.getParameter;
-        Proto.prototype.getParameter = markNative(function(param) {
-          if (cfg.antiFingerprint) {
-            if (param === 37445 && cfg.webglVendor) return cfg.webglVendor;
-            if (param === 37446 && cfg.webglRenderer) return cfg.webglRenderer;
-          }
-          return origGetParam.apply(this, arguments);
-        }, "getParameter");
+        if (!Proto || !Proto.prototype) return;
+        if (Proto.prototype.getParameter) {
+          const origGetParam = Proto.prototype.getParameter;
+          Proto.prototype.getParameter = markNative(function(param) {
+            if (cfg.antiFingerprint && cfg.webglMetaMode !== "REAL") {
+              if (param === 37445 && cfg.webglVendor) return cfg.webglVendor;
+              if ((param === 37446 || param === 7937) && cfg.webglRenderer) {
+                return formatFirefoxRenderer(cfg.webglRenderer);
+              }
+            }
+            return origGetParam.apply(this, arguments);
+          }, "getParameter");
+        }
+        if (Proto.prototype.readPixels) {
+          const origReadPixels = Proto.prototype.readPixels;
+          Proto.prototype.readPixels = markNative(function(x, y, width, height, format, type, pixels) {
+            const ret = origReadPixels.apply(this, arguments);
+            try {
+              if (
+                cfg.antiFingerprint &&
+                cfg.webglImageMode === "NOISE" &&
+                cfg.seed &&
+                pixels &&
+                typeof Uint8Array === "function" &&
+                pixels instanceof Uint8Array
+              ) {
+                applyDeterministicPixelNoise(pixels, cfg.seed, Number(width) || 0, Number(height) || 0);
+              }
+            } catch (e) {}
+            return ret;
+          }, "readPixels");
+        }
       };
       patchWebGL(win.WebGLRenderingContext);
       patchWebGL(win.WebGL2RenderingContext);
 
-      // Canvas deterministic noise (toDataURL, toBlob, getImageData)
+      // Canvas mode: REAL (default, untouched), NOISE (deterministic seed), BLOCK (empty transparent)
       if (win.HTMLCanvasElement && win.HTMLCanvasElement.prototype) {
         const origToDataURL = win.HTMLCanvasElement.prototype.toDataURL;
         const origToBlob = win.HTMLCanvasElement.prototype.toBlob;
 
+        const makeBlankClone = (canvas) => {
+          try {
+            const clone = win.document.createElement("canvas");
+            clone.width = canvas.width;
+            clone.height = canvas.height;
+            return clone;
+          } catch (e) {
+            return null;
+          }
+        };
+
         const makeNoisyClone = (canvas) => {
-          if (!cfg.antiFingerprint || !cfg.seed || canvas.width <= 0 || canvas.height <= 0) {
+          if (!cfg.antiFingerprint || cfg.canvasMode !== "NOISE" || !cfg.seed || canvas.width <= 0 || canvas.height <= 0) {
             return null;
           }
           try {
@@ -516,6 +578,11 @@
         };
 
         win.HTMLCanvasElement.prototype.toDataURL = markNative(function() {
+          if (cfg.antiFingerprint && cfg.canvasMode === "BLOCK") {
+            const blank = makeBlankClone(this);
+            if (blank) return origToDataURL.apply(blank, arguments);
+            return "data:,";
+          }
           const clone = makeNoisyClone(this);
           if (clone) return origToDataURL.apply(clone, arguments);
           return origToDataURL.apply(this, arguments);
@@ -523,6 +590,10 @@
 
         if (origToBlob) {
           win.HTMLCanvasElement.prototype.toBlob = markNative(function() {
+            if (cfg.antiFingerprint && cfg.canvasMode === "BLOCK") {
+              const blank = makeBlankClone(this);
+              if (blank) return origToBlob.apply(blank, arguments);
+            }
             const clone = makeNoisyClone(this);
             if (clone) return origToBlob.apply(clone, arguments);
             return origToBlob.apply(this, arguments);
@@ -534,22 +605,28 @@
         const origGetImageData = win.CanvasRenderingContext2D.prototype.getImageData;
         win.CanvasRenderingContext2D.prototype.getImageData = markNative(function() {
           const img = origGetImageData.apply(this, arguments);
-          if (cfg.antiFingerprint && cfg.seed && this.canvas && this.canvas.width > 0 && this.canvas.height > 0) {
-            try {
-              applyDeterministicCanvasNoise(img, cfg.seed, this.canvas.width, this.canvas.height);
-            } catch (e) {}
+          if (cfg.antiFingerprint && img && img.data) {
+            if (cfg.canvasMode === "BLOCK") {
+              try {
+                img.data.fill(0);
+              } catch (e) {}
+            } else if (cfg.canvasMode === "NOISE" && cfg.seed && this.canvas && this.canvas.width > 0 && this.canvas.height > 0) {
+              try {
+                applyDeterministicCanvasNoise(img, cfg.seed, this.canvas.width, this.canvas.height);
+              } catch (e) {}
+            }
           }
           return img;
         }, "getImageData");
       }
 
-      // AudioBuffer deterministic noise
+      // AudioBuffer deterministic noise (skipped when audioMode === "REAL")
       if (win.AudioBuffer && win.AudioBuffer.prototype && win.AudioBuffer.prototype.getChannelData) {
         const origGetChannelData = win.AudioBuffer.prototype.getChannelData;
         const noisyBuffers = new WeakSet();
         win.AudioBuffer.prototype.getChannelData = markNative(function(channel) {
           const data = origGetChannelData.apply(this, arguments);
-          if (cfg.antiFingerprint && cfg.seed && data && data.length > 0 && !noisyBuffers.has(data)) {
+          if (cfg.antiFingerprint && cfg.audioMode === "NOISE" && cfg.seed && data && data.length > 0 && !noisyBuffers.has(data)) {
             noisyBuffers.add(data);
             try {
               const rng = mulberry32((Number(cfg.seed) + Number(channel || 0) * 31337) >>> 0);

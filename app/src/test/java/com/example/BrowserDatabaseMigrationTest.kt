@@ -74,7 +74,7 @@ class BrowserDatabaseMigrationTest {
     fun migrationsCoverKnownVersionsContiguously() {
         val jumps = BrowserDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
         assertEquals(
-            listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11, 11 to 12, 12 to 13),
+            listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11, 11 to 12, 12 to 13, 13 to 14),
             jumps
         )
     }
@@ -138,6 +138,17 @@ class BrowserDatabaseMigrationTest {
             assertEquals(false, profile.localeFromIp)
             assertEquals("IP_BASED", profile.geoSource)
             assertEquals("", profile.geoCityName)
+            // v13 -> v14: defaults de Hardware (Canvas/WebGL img en REAL).
+            assertEquals("REAL", profile.canvasMode)
+            assertEquals("REAL", profile.webglImageMode)
+            assertEquals("MASK", profile.webglMetaMode)
+            assertEquals("NOISE", profile.audioMode)
+            assertEquals(0, profile.cpuCoresOverride)
+            assertEquals("", profile.customWebglVendor)
+            assertEquals("", profile.customWebglRenderer)
+            assertEquals(0, profile.screenWidthOverride)
+            assertEquals(0, profile.screenHeightOverride)
+            assertEquals(0f, profile.pixelRatioOverride, 0.0001f)
             db.tabProfileDao().updateFullTabConfiguration(
                 id = profile.id,
                 label = profile.label,
@@ -168,6 +179,16 @@ class BrowserDatabaseMigrationTest {
                 localeFromIp = true,
                 geoSource = "LOCATION",
                 geoCityName = "New York, US",
+                canvasMode = "BLOCK",
+                webglImageMode = "NOISE",
+                webglMetaMode = "REAL",
+                audioMode = "REAL",
+                cpuCoresOverride = 6,
+                customWebglVendor = "ARM",
+                customWebglRenderer = "Mali-G78",
+                screenWidthOverride = 360,
+                screenHeightOverride = 800,
+                pixelRatioOverride = 3.0f,
                 lastAccessedAt = profile.lastAccessedAt
             )
             val updated = db.tabProfileDao().getProfileById("tab-1")!!
@@ -177,6 +198,16 @@ class BrowserDatabaseMigrationTest {
             assertEquals(true, updated.localeFromIp)
             assertEquals("LOCATION", updated.geoSource)
             assertEquals("New York, US", updated.geoCityName)
+            assertEquals("BLOCK", updated.canvasMode)
+            assertEquals("NOISE", updated.webglImageMode)
+            assertEquals("REAL", updated.webglMetaMode)
+            assertEquals("REAL", updated.audioMode)
+            assertEquals(6, updated.cpuCoresOverride)
+            assertEquals("ARM", updated.customWebglVendor)
+            assertEquals("Mali-G78", updated.customWebglRenderer)
+            assertEquals(360, updated.screenWidthOverride)
+            assertEquals(800, updated.screenHeightOverride)
+            assertEquals(3.0f, updated.pixelRatioOverride, 0.0001f)
             assertTrue(updated.hasSpoofedGeo)
         } finally {
             db.close()

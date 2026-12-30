@@ -406,7 +406,15 @@ object SessionHealthEvaluator {
                     },
                     detail = checkMyIp?.fingerprintSummary?.takeIf { it.isNotBlank() }
                         ?: if (profile.antiFingerprint && preset != DevicePreset.NATIVE) {
-                            "${preset.hardwareConcurrency} núcleos · ${preset.webglRenderer} · semilla #${profile.fingerprintSeed}"
+                            val effCpu = if (profile.cpuCoresOverride > 0) profile.cpuCoresOverride else preset.hardwareConcurrency
+                            val gpuLabel = if (profile.toWebglMetaMode() == com.example.data.WebglMetaMode.REAL) {
+                                "GPU real"
+                            } else {
+                                com.example.data.HardwareRules.formatFirefoxRenderer(
+                                    profile.customWebglRenderer.trim().ifEmpty { preset.webglRenderer }
+                                )
+                            }
+                            "$effCpu núcleos · $gpuLabel · semilla #${profile.fingerprintSeed}"
                         } else {
                             "Usando huella real de GeckoView en este dispositivo"
                         },

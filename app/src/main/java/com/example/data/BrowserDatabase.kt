@@ -61,7 +61,7 @@ object DatabaseErrorRules {
         ProfileSessionEntity::class,
         ProfileTemplateEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = true
 )
 abstract class BrowserDatabase : RoomDatabase() {
@@ -294,12 +294,30 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Ajustes de Hardware por perfil (estilo GoLogin, compatible con Firefox).
+                // Canvas y WebGL imagen arrancan en REAL; WebGL metadata en MASK
+                // conserva el comportamiento previo de los presets no-NATIVE.
+                db.execSQL("ALTER TABLE tab_profiles ADD COLUMN canvasMode TEXT NOT NULL DEFAULT 'REAL'")
+                db.execSQL("ALTER TABLE tab_profiles ADD COLUMN webglImageMode TEXT NOT NULL DEFAULT 'REAL'")
+                db.execSQL("ALTER TABLE tab_profiles ADD COLUMN webglMetaMode TEXT NOT NULL DEFAULT 'MASK'")
+                db.execSQL("ALTER TABLE tab_profiles ADD COLUMN audioMode TEXT NOT NULL DEFAULT 'NOISE'")
+                db.execSQL("ALTER TABLE tab_profiles ADD COLUMN cpuCoresOverride INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tab_profiles ADD COLUMN customWebglVendor TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tab_profiles ADD COLUMN customWebglRenderer TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE tab_profiles ADD COLUMN screenWidthOverride INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tab_profiles ADD COLUMN screenHeightOverride INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tab_profiles ADD COLUMN pixelRatioOverride REAL NOT NULL DEFAULT 0.0")
+            }
+        }
+
         /** Todas las migraciones conocidas, en orden. Sin fallback destructivo. */
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
             MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
             MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-            MIGRATION_11_12, MIGRATION_12_13
+            MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14
         )
 
         @Volatile

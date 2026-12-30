@@ -36,7 +36,11 @@ data class TabSpoofSpec(
     val seed: Int,
     val geoMode: String = "PROMPT",
     val geoLatitude: Double? = null,
-    val geoLongitude: Double? = null
+    val geoLongitude: Double? = null,
+    val canvasMode: String = "REAL",
+    val webglImageMode: String = "REAL",
+    val webglMetaMode: String = "MASK",
+    val audioMode: String = "NOISE"
 ) {
     val hasValidGeo: Boolean
         get() {
@@ -66,6 +70,10 @@ data class TabSpoofSpec(
         put("geoMode", geoMode)
         put("geoLatitude", if (hasValidGeo) geoLatitude else JSONObject.NULL)
         put("geoLongitude", if (hasValidGeo) geoLongitude else JSONObject.NULL)
+        put("canvasMode", canvasMode)
+        put("webglImageMode", webglImageMode)
+        put("webglMetaMode", webglMetaMode)
+        put("audioMode", audioMode)
     }
 
     companion object {
@@ -74,25 +82,46 @@ data class TabSpoofSpec(
             val locale = profile.toProfileLocale()
             val ua = profile.resolvedUserAgent()
             val validGeo = profile.hasSpoofedGeo
+            val metaMode = profile.toWebglMetaMode()
+            val effectiveCpu = if (profile.cpuCoresOverride > 0) {
+                profile.cpuCoresOverride
+            } else {
+                preset.hardwareConcurrency
+            }
+            val rawVendor = profile.customWebglVendor.trim().ifEmpty { preset.webglVendor }
+            val rawRenderer = profile.customWebglRenderer.trim().ifEmpty { preset.webglRenderer }
+            val effectiveVendor = if (metaMode == com.example.data.WebglMetaMode.REAL) "" else rawVendor
+            val effectiveRenderer = if (metaMode == com.example.data.WebglMetaMode.REAL) {
+                ""
+            } else {
+                com.example.data.HardwareRules.formatFirefoxRenderer(rawRenderer)
+            }
+            val useScreenOverride = profile.screenWidthOverride > 0 &&
+                profile.screenHeightOverride > 0 &&
+                profile.pixelRatioOverride > 0f
             return TabSpoofSpec(
                 userAgent = ua,
                 acceptLanguage = locale.acceptLanguageHeader,
                 localeCode = locale.code,
                 timezone = profile.timezoneOverride.trim(),
                 platform = preset.platform,
-                hardwareConcurrency = preset.hardwareConcurrency,
+                hardwareConcurrency = effectiveCpu,
                 deviceMemoryGb = preset.deviceMemoryGb,
-                webglVendor = preset.webglVendor,
-                webglRenderer = preset.webglRenderer,
-                screenWidth = preset.screenWidth,
-                screenHeight = preset.screenHeight,
-                pixelRatio = preset.pixelRatio,
+                webglVendor = effectiveVendor,
+                webglRenderer = effectiveRenderer,
+                screenWidth = if (useScreenOverride) profile.screenWidthOverride else preset.screenWidth,
+                screenHeight = if (useScreenOverride) profile.screenHeightOverride else preset.screenHeight,
+                pixelRatio = if (useScreenOverride) profile.pixelRatioOverride else preset.pixelRatio,
                 antiFingerprint = profile.antiFingerprint && preset != DevicePreset.NATIVE,
                 blockWebRtc = profile.blockWebRtc,
                 seed = profile.fingerprintSeed,
                 geoMode = profile.toGeolocationMode().name,
                 geoLatitude = if (validGeo) profile.geoLatitude else null,
-                geoLongitude = if (validGeo) profile.geoLongitude else null
+                geoLongitude = if (validGeo) profile.geoLongitude else null,
+                canvasMode = profile.toCanvasMode().name,
+                webglImageMode = profile.toWebglImageMode().name,
+                webglMetaMode = metaMode.name,
+                audioMode = profile.toAudioMode().name
             )
         }
     }

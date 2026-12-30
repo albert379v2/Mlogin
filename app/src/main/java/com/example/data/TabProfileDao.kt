@@ -91,6 +91,14 @@ interface TabProfileDao {
             "geoLongitude = :geoLongitude, " +
             "localeFromIp = :localeFromIp, geoSource = :geoSource, " +
             "geoCityName = :geoCityName, " +
+            "canvasMode = :canvasMode, webglImageMode = :webglImageMode, " +
+            "webglMetaMode = :webglMetaMode, audioMode = :audioMode, " +
+            "cpuCoresOverride = :cpuCoresOverride, " +
+            "customWebglVendor = :customWebglVendor, " +
+            "customWebglRenderer = :customWebglRenderer, " +
+            "screenWidthOverride = :screenWidthOverride, " +
+            "screenHeightOverride = :screenHeightOverride, " +
+            "pixelRatioOverride = :pixelRatioOverride, " +
             "lastAccessedAt = :lastAccessedAt WHERE id = :id"
     )
     suspend fun updateFullTabConfiguration(
@@ -123,6 +131,16 @@ interface TabProfileDao {
         localeFromIp: Boolean = false,
         geoSource: String = GeolocationSource.IP_BASED.name,
         geoCityName: String = "",
+        canvasMode: String = CanvasMode.REAL.name,
+        webglImageMode: String = SignalMode.REAL.name,
+        webglMetaMode: String = WebglMetaMode.MASK.name,
+        audioMode: String = SignalMode.NOISE.name,
+        cpuCoresOverride: Int = 0,
+        customWebglVendor: String = "",
+        customWebglRenderer: String = "",
+        screenWidthOverride: Int = 0,
+        screenHeightOverride: Int = 0,
+        pixelRatioOverride: Float = 0f,
         lastAccessedAt: Long
     ): Int
 

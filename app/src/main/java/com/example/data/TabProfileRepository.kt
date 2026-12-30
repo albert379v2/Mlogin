@@ -141,6 +141,16 @@ class TabProfileRepository(
             localeFromIp = config.localeFromIp,
             geoSource = config.geoSource.name,
             geoCityName = config.geoCityName.trim(),
+            canvasMode = config.canvasMode.name,
+            webglImageMode = config.webglImageMode.name,
+            webglMetaMode = config.webglMetaMode.name,
+            audioMode = config.audioMode.name,
+            cpuCoresOverride = HardwareRules.normalizeCpuCores(config.cpuCoresOverride),
+            customWebglVendor = config.customWebglVendor.trim(),
+            customWebglRenderer = config.customWebglRenderer.trim(),
+            screenWidthOverride = HardwareRules.normalizeScreenWidth(config.screenWidthOverride),
+            screenHeightOverride = HardwareRules.normalizeScreenHeight(config.screenHeightOverride),
+            pixelRatioOverride = HardwareRules.normalizePixelRatio(config.pixelRatioOverride),
             isOpen = isOpen,
             sortOrder = sortOrder,
             lastAccessedAt = System.currentTimeMillis()
@@ -326,6 +336,16 @@ class TabProfileRepository(
             localeFromIp = config.localeFromIp,
             geoSource = config.geoSource.name,
             geoCityName = config.geoCityName.trim(),
+            canvasMode = config.canvasMode.name,
+            webglImageMode = config.webglImageMode.name,
+            webglMetaMode = config.webglMetaMode.name,
+            audioMode = config.audioMode.name,
+            cpuCoresOverride = HardwareRules.normalizeCpuCores(config.cpuCoresOverride),
+            customWebglVendor = config.customWebglVendor.trim(),
+            customWebglRenderer = config.customWebglRenderer.trim(),
+            screenWidthOverride = HardwareRules.normalizeScreenWidth(config.screenWidthOverride),
+            screenHeightOverride = HardwareRules.normalizeScreenHeight(config.screenHeightOverride),
+            pixelRatioOverride = HardwareRules.normalizePixelRatio(config.pixelRatioOverride),
             lastAccessedAt = System.currentTimeMillis()
         )
         if (rows == 0) return null

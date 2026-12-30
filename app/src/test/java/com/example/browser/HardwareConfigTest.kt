@@ -1,0 +1,84 @@
+package com.example.browser
+
+import com.example.data.CanvasMode
+import com.example.data.DevicePreset
+import com.example.data.HardwareRules
+import com.example.data.SignalMode
+import com.example.data.TabProfileEntity
+import com.example.data.WebglMetaMode
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class HardwareConfigTest {
+
+    @Test
+    fun formatFirefoxRendererAppendsOrSimilarOnce() {
+        assertEquals("", HardwareRules.formatFirefoxRenderer("   "))
+        assertEquals(
+            "Adreno (TM) 650, or similar",
+            HardwareRules.formatFirefoxRenderer("Adreno (TM) 650")
+        )
+        assertEquals(
+            "Adreno (TM) 650, or similar",
+            HardwareRules.formatFirefoxRenderer("Adreno (TM) 650, or similar")
+        )
+        assertEquals(
+            "Mali-G78, or similar",
+            HardwareRules.formatFirefoxRenderer("  Mali-G78  ")
+        )
+    }
+
+    @Test
+    fun tabSpoofSpecAppliesOverridesAndFirefoxRenderer() {
+        val profile = TabProfileEntity(
+            id = "tab-hw",
+            slotNumber = 1,
+            label = "HW",
+            currentUrl = "https://example.com",
+            pageTitle = "Example",
+            contextId = "ctx-hw",
+            profileDirName = "tab-hw",
+            devicePreset = DevicePreset.POCO_F3.name,
+            cpuCoresOverride = 6,
+            customWebglVendor = "ARM",
+            customWebglRenderer = "Mali-G78",
+            screenWidthOverride = 360,
+            screenHeightOverride = 800,
+            pixelRatioOverride = 3.0f,
+            canvasMode = CanvasMode.REAL.name,
+            webglImageMode = SignalMode.REAL.name,
+            webglMetaMode = WebglMetaMode.MASK.name,
+            audioMode = SignalMode.REAL.name
+        )
+        val spec = TabSpoofSpec.fromProfile(profile)
+        assertEquals(6, spec.hardwareConcurrency)
+        assertEquals("ARM", spec.webglVendor)
+        assertEquals("Mali-G78, or similar", spec.webglRenderer)
+        assertEquals(360, spec.screenWidth)
+        assertEquals(800, spec.screenHeight)
+        assertEquals(3.0f, spec.pixelRatio, 0.0001f)
+        assertEquals("REAL", spec.canvasMode)
+        assertEquals("REAL", spec.webglImageMode)
+        assertEquals("MASK", spec.webglMetaMode)
+        assertEquals("REAL", spec.audioMode)
+    }
+
+    @Test
+    fun tabSpoofSpecClearsWebglStringsWhenMetaModeIsReal() {
+        val profile = TabProfileEntity(
+            id = "tab-real-gpu",
+            slotNumber = 2,
+            label = "Real GPU",
+            currentUrl = "https://example.com",
+            pageTitle = "Example",
+            contextId = "ctx-real-gpu",
+            profileDirName = "tab-real-gpu",
+            devicePreset = DevicePreset.POCO_F3.name,
+            webglMetaMode = WebglMetaMode.REAL.name
+        )
+        val spec = TabSpoofSpec.fromProfile(profile)
+        assertEquals("", spec.webglVendor)
+        assertEquals("", spec.webglRenderer)
+        assertEquals("REAL", spec.webglMetaMode)
+    }
+}

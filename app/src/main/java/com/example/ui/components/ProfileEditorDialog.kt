@@ -71,12 +71,16 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.browser.ProxyAutodetectRules
 import com.example.browser.ProxyTestResult
 import com.example.browser.ProxyTester
+import com.example.data.CanvasMode
 import com.example.data.DevicePreset
 import com.example.data.GeolocationMode
 import com.example.data.GeolocationSource
+import com.example.data.HardwareRules
 import com.example.data.NewTabProfileConfig
 import com.example.data.ProfileLocale
 import com.example.data.ProfileOrganization
+import com.example.data.SignalMode
+import com.example.data.WebglMetaMode
 import com.example.data.ProfileSettingsRules
 import com.example.data.ProxyConfig
 import com.example.data.ProxyType
@@ -104,6 +108,7 @@ private enum class EditorSection(val title: String) {
     SUMMARY("Resumen"),
     PROXY("Proxy y ubicación"),
     BROWSER("Navegador"),
+    HARDWARE("Hardware"),
     STORAGE("Almacenamiento"),
     HISTORY("Historial")
 }
@@ -174,6 +179,16 @@ fun ProfileEditorDialog(
     var fingerprintSeed by remember(key) {
         mutableIntStateOf(tab?.fingerprintSeed ?: Random.nextInt(10000, 999999))
     }
+    var canvasMode by remember(key) { mutableStateOf(tab?.toCanvasMode() ?: CanvasMode.REAL) }
+    var webglImageMode by remember(key) { mutableStateOf(tab?.toWebglImageMode() ?: SignalMode.REAL) }
+    var webglMetaMode by remember(key) { mutableStateOf(tab?.toWebglMetaMode() ?: WebglMetaMode.MASK) }
+    var audioMode by remember(key) { mutableStateOf(tab?.toAudioMode() ?: SignalMode.NOISE) }
+    var cpuCoresOverride by remember(key) { mutableIntStateOf(tab?.cpuCoresOverride ?: 0) }
+    var customWebglVendor by remember(key) { mutableStateOf(tab?.customWebglVendor ?: "") }
+    var customWebglRenderer by remember(key) { mutableStateOf(tab?.customWebglRenderer ?: "") }
+    var screenWidthOverride by remember(key) { mutableIntStateOf(tab?.screenWidthOverride ?: 0) }
+    var screenHeightOverride by remember(key) { mutableIntStateOf(tab?.screenHeightOverride ?: 0) }
+    var pixelRatioOverride by remember(key) { mutableStateOf(tab?.pixelRatioOverride ?: 0f) }
     var startUrl by remember(key) { mutableStateOf(tab?.startUrl ?: "") }
     var searchEngine by remember(key) {
         mutableStateOf(tab?.toSearchEngine() ?: SearchEngine.DUCKDUCKGO)
@@ -262,7 +277,17 @@ fun ProfileEditorDialog(
                 geoSource = geoSource,
                 geoCityName = geoCityName.trim(),
                 geoLatitude = geoLatitude?.takeIf { GeolocationRules.hasValidCoordinates(it, geoLongitude) },
-                geoLongitude = geoLongitude?.takeIf { GeolocationRules.hasValidCoordinates(geoLatitude, it) }
+                geoLongitude = geoLongitude?.takeIf { GeolocationRules.hasValidCoordinates(geoLatitude, it) },
+                canvasMode = canvasMode,
+                webglImageMode = webglImageMode,
+                webglMetaMode = webglMetaMode,
+                audioMode = audioMode,
+                cpuCoresOverride = HardwareRules.normalizeCpuCores(cpuCoresOverride),
+                customWebglVendor = customWebglVendor.trim(),
+                customWebglRenderer = customWebglRenderer.trim(),
+                screenWidthOverride = HardwareRules.normalizeScreenWidth(screenWidthOverride),
+                screenHeightOverride = HardwareRules.normalizeScreenHeight(screenHeightOverride),
+                pixelRatioOverride = HardwareRules.normalizePixelRatio(pixelRatioOverride)
             )
         )
     }
@@ -424,6 +449,18 @@ fun ProfileEditorDialog(
                                         startUrl, searchEngine
                                     ),
                                 onClick = { section = EditorSection.BROWSER }
+                            )
+                            SectionRow(
+                                title = "Hardware",
+                                value = HardwareRules.formatSummary(
+                                    canvasMode = canvasMode,
+                                    webglImageMode = webglImageMode,
+                                    webglMetaMode = webglMetaMode,
+                                    audioMode = audioMode,
+                                    cpuCoresOverride = cpuCoresOverride,
+                                    presetCpuCores = devicePreset.hardwareConcurrency
+                                ),
+                                onClick = { section = EditorSection.HARDWARE }
                             )
                             SectionRow(
                                 title = "Almacenamiento",
@@ -1337,6 +1374,39 @@ fun ProfileEditorDialog(
                                 checked = antiFingerprint,
                                 onCheckedChange = { antiFingerprint = it },
                                 testTag = "toggle_antifingerprint"
+                            )
+                        }
+
+                        EditorSection.HARDWARE -> {
+                            HardwareEditorSection(
+                                devicePreset = devicePreset,
+                                antiFingerprint = antiFingerprint,
+                                fingerprintSeed = fingerprintSeed,
+                                canvasMode = canvasMode,
+                                webglImageMode = webglImageMode,
+                                webglMetaMode = webglMetaMode,
+                                audioMode = audioMode,
+                                cpuCoresOverride = cpuCoresOverride,
+                                customWebglVendor = customWebglVendor,
+                                customWebglRenderer = customWebglRenderer,
+                                screenWidthOverride = screenWidthOverride,
+                                screenHeightOverride = screenHeightOverride,
+                                pixelRatioOverride = pixelRatioOverride,
+                                onCanvasModeChange = { canvasMode = it },
+                                onWebglImageModeChange = { webglImageMode = it },
+                                onWebglMetaModeChange = { webglMetaMode = it },
+                                onAudioModeChange = { audioMode = it },
+                                onCpuCoresChange = { cpuCoresOverride = it },
+                                onCustomWebglVendorChange = { customWebglVendor = it },
+                                onCustomWebglRendererChange = { customWebglRenderer = it },
+                                onScreenOptionChange = { w, h, r ->
+                                    screenWidthOverride = w
+                                    screenHeightOverride = h
+                                    pixelRatioOverride = r
+                                },
+                                onRegenerateSeed = {
+                                    fingerprintSeed = Random.nextInt(10000, 999999)
+                                }
                             )
                         }
 

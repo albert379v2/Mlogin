@@ -74,7 +74,19 @@ data class TabProfileEntity(
     // v13: modo "Basado en IP" para idioma + fuente y ciudad de geolocalización.
     val localeFromIp: Boolean = false,
     val geoSource: String = GeolocationSource.IP_BASED.name,
-    val geoCityName: String = ""
+    val geoCityName: String = "",
+    // v14: ajustes de Hardware estilo GoLogin (solo APIs reales de Firefox).
+    // Canvas y WebGL imagen arrancan en REAL para no introducir ruido artificial.
+    val canvasMode: String = CanvasMode.REAL.name,
+    val webglImageMode: String = SignalMode.REAL.name,
+    val webglMetaMode: String = WebglMetaMode.MASK.name,
+    val audioMode: String = SignalMode.NOISE.name,
+    val cpuCoresOverride: Int = 0,
+    val customWebglVendor: String = "",
+    val customWebglRenderer: String = "",
+    val screenWidthOverride: Int = 0,
+    val screenHeightOverride: Int = 0,
+    val pixelRatioOverride: Float = 0f
 ) {
     fun toProxyConfig(): ProxyConfig = ProxyConfig(
         type = ProxyType.fromString(proxyType),
@@ -93,6 +105,14 @@ data class TabProfileEntity(
     fun toGeolocationMode(): GeolocationMode = GeolocationMode.fromString(geoMode)
 
     fun toGeolocationSource(): GeolocationSource = GeolocationSource.fromString(geoSource)
+
+    fun toCanvasMode(): CanvasMode = CanvasMode.fromString(canvasMode)
+
+    fun toWebglImageMode(): SignalMode = SignalMode.fromString(webglImageMode)
+
+    fun toWebglMetaMode(): WebglMetaMode = WebglMetaMode.fromString(webglMetaMode)
+
+    fun toAudioMode(): SignalMode = SignalMode.fromString(audioMode)
 
     val hasSpoofedGeo: Boolean
         get() {

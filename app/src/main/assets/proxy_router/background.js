@@ -22,7 +22,7 @@ const docUrlToContext = new Map();
 const AMBIGUOUS_CTX = "__vaulttab_ambiguous__";
 const REQUEST_ID_TTL_MS = 25000;
 const REDIRECT_TTL_MS = 15000;
-const DOC_URL_TTL_MS = 120000;
+const DOC_URL_TTL_MS = 30 * 60 * 1000;
 const MAX_REQUEST_CACHE = 800;
 const MAX_REDIRECT_CACHE = 200;
 const MAX_DOC_URL_CACHE = 400;
@@ -341,49 +341,66 @@ function rememberRequestContext(details, ctxId) {
     });
   }
   const type = details.type || "";
-  if ((type === "main_frame" || type === "sub_frame") && details.url) {
-    rememberDocUrl(details.url, ctxId, now);
-  }
   const tabId = typeof details.tabId === "number" ? details.tabId : -1;
   const storeId = details.cookieStoreId || "";
+  if ((type === "main_frame" || type === "sub_frame") && details.url) {
+    rememberDocUrl(details.url, ctxId, now, tabId);
+  }
   if (details.documentUrl && (tabId >= 0 || !isSharedCookieStore(storeId))) {
-    rememberDocUrl(details.documentUrl, ctxId, now);
+    rememberDocUrl(details.documentUrl, ctxId, now, tabId);
   }
 }
 
-function rememberDocUrl(rawUrl, ctxId, nowMs) {
+function rememberDocUrl(rawUrl, ctxId, nowMs, tabId) {
   const normalized = normalizePendingUrl(rawUrl);
   if (!normalized || normalized.startsWith("about:") || normalized.startsWith("data:") || normalized.startsWith("blob:")) {
     return;
   }
   const now = nowMs || Date.now();
+  const validTabId = (typeof tabId === "number" && tabId >= 0) ? tabId : -1;
   const existing = docUrlToContext.get(normalized);
   if (existing && existing.expiresAt > now && existing.contextId !== ctxId) {
     // Two different profiles loaded the exact same full URL concurrently:
     // mark ambiguous so we never cross-route requests between profiles.
+    docUrlToContext.delete(normalized);
     docUrlToContext.set(normalized, {
       contextId: AMBIGUOUS_CTX,
-      expiresAt: now + DOC_URL_TTL_MS
+      expiresAt: now + DOC_URL_TTL_MS,
+      tabIds: null,
+      hasUnboundRef: true
     });
     return;
+  }
+  const tabIds = (existing && existing.expiresAt > now && existing.tabIds instanceof Set)
+    ? existing.tabIds
+    : new Set();
+  let hasUnboundRef = !!(existing && existing.expiresAt > now && existing.hasUnboundRef);
+  if (validTabId >= 0) {
+    tabIds.add(validTabId);
+  } else {
+    hasUnboundRef = true;
   }
   docUrlToContext.delete(normalized);
   docUrlToContext.set(normalized, {
     contextId: ctxId,
-    expiresAt: now + DOC_URL_TTL_MS
+    expiresAt: now + DOC_URL_TTL_MS,
+    tabIds,
+    hasUnboundRef
   });
 }
 
-function rememberRedirect(redirectUrl, ctxId) {
+function rememberRedirect(redirectUrl, ctxId, tabId) {
   const normalized = normalizePendingUrl(redirectUrl);
   if (!normalized || !ctxId) return;
   const now = Date.now();
+  const validTabId = (typeof tabId === "number" && tabId >= 0) ? tabId : -1;
   pruneAttributionCaches(now);
   pendingRedirects.push({
     url: normalized,
     contextId: ctxId,
     expiresAt: now + REDIRECT_TTL_MS,
-    usedAt: 0
+    usedAt: 0,
+    tabId: validTabId
   });
 }
 
@@ -414,11 +431,16 @@ function lookupDocUrlContext(rawUrl) {
   if (!normalized) return "";
   const entry = docUrlToContext.get(normalized);
   if (!entry) return "";
-  if (entry.expiresAt <= Date.now()) {
+  const now = Date.now();
+  if (entry.expiresAt <= now) {
     docUrlToContext.delete(normalized);
     return "";
   }
-  if (entry.contextId === AMBIGUOUS_CTX) return "";
+  if (entry.contextId === AMBIGUOUS_CTX) return AMBIGUOUS_CTX;
+  // Sliding TTL + LRU refresh while the page is still actively issuing requests.
+  entry.expiresAt = now + DOC_URL_TTL_MS;
+  docUrlToContext.delete(normalized);
+  docUrlToContext.set(normalized, entry);
   return entry.contextId;
 }
 
@@ -436,6 +458,7 @@ function lookupContextFromOwners(details) {
   for (let i = 0; i < candidates.length; i++) {
     const raw = candidates[i];
     const fromDoc = lookupDocUrlContext(raw);
+    if (fromDoc === AMBIGUOUS_CTX) continue;
     if (fromDoc) return fromDoc;
     const fromRedirect = matchRedirectLocal(raw, true);
     if (fromRedirect) return fromRedirect;
@@ -540,6 +563,19 @@ if (browser.tabs) {
     browser.tabs.onRemoved.addListener((tabId) => {
       if (typeof tabId === "number" && tabId >= 0) {
         delete tabToContext[tabId];
+        for (const [urlKey, entry] of docUrlToContext.entries()) {
+          if (!entry || entry.contextId === AMBIGUOUS_CTX || !(entry.tabIds instanceof Set)) {
+            continue;
+          }
+          if (entry.tabIds.delete(tabId) && entry.tabIds.size === 0 && !entry.hasUnboundRef) {
+            docUrlToContext.delete(urlKey);
+          }
+        }
+        for (let i = pendingRedirects.length - 1; i >= 0; i--) {
+          if (pendingRedirects[i] && pendingRedirects[i].tabId === tabId) {
+            pendingRedirects.splice(i, 1);
+          }
+        }
       }
     });
   }
@@ -787,10 +823,11 @@ if (browser.webRequest && browser.webRequest.onBeforeRedirect && browser.webRequ
       if (!details || !details.redirectUrl) return;
       const ctxId = resolveContextSync(details);
       if (!ctxId) return;
+      const tabId = typeof details.tabId === "number" ? details.tabId : -1;
       rememberRequestContext(details, ctxId);
-      rememberRedirect(details.redirectUrl, ctxId);
+      rememberRedirect(details.redirectUrl, ctxId, tabId);
       if (details.type === "main_frame" || details.type === "sub_frame") {
-        rememberDocUrl(details.redirectUrl, ctxId);
+        rememberDocUrl(details.redirectUrl, ctxId, Date.now(), tabId);
       }
     },
     { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] }

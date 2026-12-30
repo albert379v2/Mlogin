@@ -212,5 +212,15 @@ data class NewTabProfileConfig(
     val geoSource: GeolocationSource = GeolocationSource.IP_BASED,
     val geoCityName: String = "",
     val geoLatitude: Double? = null,
-    val geoLongitude: Double? = null
+    val geoLongitude: Double? = null,
+    val canvasMode: CanvasMode = CanvasMode.REAL,
+    val webglImageMode: SignalMode = SignalMode.REAL,
+    val webglMetaMode: WebglMetaMode = WebglMetaMode.MASK,
+    val audioMode: SignalMode = SignalMode.NOISE,
+    val cpuCoresOverride: Int = 0,
+    val customWebglVendor: String = "",
+    val customWebglRenderer: String = "",
+    val screenWidthOverride: Int = 0,
+    val screenHeightOverride: Int = 0,
+    val pixelRatioOverride: Float = 0f
 )
