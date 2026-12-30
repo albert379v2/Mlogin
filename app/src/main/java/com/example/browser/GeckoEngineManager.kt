@@ -69,12 +69,14 @@ class GeckoEngineManager(
             if (tabId == null) {
                 callback(false)
             } else {
+                val spoof = proxyBridge.getSpoofSpec(contextId)
                 listener.onSitePermissionRequest(
                     SitePermissionRequest(
                         tabId = tabId,
                         contextId = contextId,
                         origin = origin,
-                        kinds = listOf(SitePermissionKind.GEOLOCATION)
+                        kinds = listOf(SitePermissionKind.GEOLOCATION),
+                        requiresAndroidPermissions = !(spoof?.hasValidGeo == true)
                     ) { allowed, _ ->
                         callback(allowed)
                     }
@@ -1545,6 +1547,8 @@ class GeckoEngineManager(
                                     return GeckoResult.fromValue(valueAllow)
                             }
                         }
+                        val isSpoofedGeo = kind == SitePermissionKind.GEOLOCATION &&
+                            proxyBridge.getSpoofSpec(contextId)?.hasValidGeo == true
                         val origin = SitePermissionRules.originOf(perm.uri)
                         if (kind == null || origin == null) {
                             GeckoResult.fromValue(valueDeny)
@@ -1555,7 +1559,8 @@ class GeckoEngineManager(
                                     tabId = tabId,
                                     contextId = contextId,
                                     origin = origin,
-                                    kinds = listOf(kind)
+                                    kinds = listOf(kind),
+                                    requiresAndroidPermissions = !isSpoofedGeo
                                 ) { allowed, _ ->
                                     result.complete(
                                         if (allowed) valueAllow else valueDeny

@@ -161,6 +161,7 @@ class SitePermissionRequest(
     val contextId: String,
     val origin: String,
     val kinds: List<SitePermissionKind>,
+    val requiresAndroidPermissions: Boolean = true,
     private val onDecision: (allowed: Boolean, remember: Boolean) -> Unit
 ) {
     private val completed = AtomicBoolean(false)

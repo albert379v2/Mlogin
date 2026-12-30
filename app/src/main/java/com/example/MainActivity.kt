@@ -137,10 +137,11 @@ class MainActivity : ComponentActivity() {
                     // micrófono/ubicación antes de llegar aquí. Si el
                     // usuario lo denegó, no mostramos el prompt del
                     // sitio: concederlo no serviría de nada.
-                    val androidDenied = request.kinds.any { kind ->
-                        kind != SitePermissionKind.NOTIFICATIONS &&
-                            !hasAndroidPermissionFor(kind)
-                    }
+                    val androidDenied = request.requiresAndroidPermissions &&
+                        request.kinds.any { kind ->
+                            kind != SitePermissionKind.NOTIFICATIONS &&
+                                !hasAndroidPermissionFor(kind)
+                        }
                     if (androidDenied) {
                         viewModel.showStatusMessage(
                             "Permiso de Android denegado para ${request.host}. " +
@@ -181,12 +182,28 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
+        if (!request.requiresAndroidPermissions) {
+            if (remember) {
+                viewModel.rememberSitePermissions(
+                    request.contextId,
+                    request.origin,
+                    request.kinds.map { it.key },
+                    allowed = true
+                )
+                request.allowAlways()
+            } else {
+                request.allowOnce()
+            }
+            return
+        }
         val androidPermissions = request.kinds
             .flatMap { it.androidPermissions }
             .filter { permission ->
-                // Ubicación: con fina o aproximada basta; no pedir ambas.
+                // Ubicación: con fina o aproximada basta; no rechazar si solo se concedió una.
                 !(permission == Manifest.permission.ACCESS_COARSE_LOCATION &&
                     isGranted(Manifest.permission.ACCESS_FINE_LOCATION)) &&
+                    !(permission == Manifest.permission.ACCESS_FINE_LOCATION &&
+                        isGranted(Manifest.permission.ACCESS_COARSE_LOCATION)) &&
                     !(permission == Manifest.permission.POST_NOTIFICATIONS &&
                         Build.VERSION.SDK_INT < 33)
             }
