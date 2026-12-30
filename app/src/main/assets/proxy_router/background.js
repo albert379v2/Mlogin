@@ -937,13 +937,39 @@ browser.webRequest.onBeforeRequest.addListener(
   ["blocking"]
 );
 
+const pendingServiceWorkerReqs = new Map();
+
+function prunePendingServiceWorkerReqs(now) {
+  for (const [reqId, entry] of pendingServiceWorkerReqs.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      pendingServiceWorkerReqs.delete(reqId);
+    }
+  }
+}
+
 browser.webRequest.onBeforeSendHeaders.addListener(
   (details) => {
     const ctxId = resolveContextSync(details);
+    const headers = details.requestHeaders || [];
+
+    // Record ServiceWorker script fetches so onHeadersReceived can prepend
+    // the profile timezone/locale/platform bootstrap into ServiceWorkerGlobalScope.
+    if (
+      ctxId &&
+      details.method === "GET" &&
+      details.requestId &&
+      headers.some((h) => h.name && h.name.toLowerCase() === "service-worker" && String(h.value || "").toLowerCase() === "script")
+    ) {
+      prunePendingServiceWorkerReqs(Date.now());
+      pendingServiceWorkerReqs.set(details.requestId, {
+        ctxId,
+        expiresAt: Date.now() + 30000
+      });
+    }
+
     const spoof = ctxId ? spoofsByContext[ctxId] : null;
     if (!spoof) return {};
 
-    const headers = details.requestHeaders || [];
     let modified = false;
 
     if (spoof.acceptLanguage) {
@@ -977,6 +1003,86 @@ browser.webRequest.onBeforeSendHeaders.addListener(
   { urls: ["<all_urls>"] },
   ["blocking", "requestHeaders"]
 );
+
+if (
+  browser.webRequest.onHeadersReceived &&
+  browser.webRequest.onHeadersReceived.addListener &&
+  typeof browser.webRequest.filterResponseData === "function" &&
+  typeof globalThis.__vaultTabBuildWorkerBootstrap === "function"
+) {
+  browser.webRequest.onHeadersReceived.addListener(
+    (details) => {
+      if (!details || !details.requestId) return {};
+      const swEntry = pendingServiceWorkerReqs.get(details.requestId);
+      if (!swEntry) return {};
+      pendingServiceWorkerReqs.delete(details.requestId);
+      if (details.statusCode !== 200) return {};
+      const spoof = swEntry.ctxId ? spoofsByContext[swEntry.ctxId] : null;
+      const bootstrap = globalThis.__vaultTabBuildWorkerBootstrap(spoof);
+      if (!bootstrap) return {};
+
+      const respHeaders = details.responseHeaders || [];
+      const ctHeader = respHeaders.find((h) => h.name && h.name.toLowerCase() === "content-type");
+      const contentType = ctHeader ? String(ctHeader.value || "").toLowerCase() : "";
+      if (contentType && !/javascript|ecmascript/.test(contentType)) {
+        return {};
+      }
+
+      try {
+        const filter = browser.webRequest.filterResponseData(details.requestId);
+        const encoder = new TextEncoder();
+        const prefixBytes = encoder.encode(bootstrap);
+        let prepended = false;
+        filter.ondata = (event) => {
+          if (!prepended) {
+            prepended = true;
+            filter.write(prefixBytes);
+          }
+          if (event && event.data) {
+            filter.write(event.data);
+          }
+        };
+        filter.onstop = () => {
+          if (!prepended) {
+            prepended = true;
+            filter.write(prefixBytes);
+          }
+          filter.close();
+        };
+        filter.onerror = () => {
+          try { filter.close(); } catch (e) {}
+        };
+        const filteredHeaders = respHeaders.filter(
+          (h) => !(h.name && h.name.toLowerCase() === "content-length")
+        );
+        return filteredHeaders.length !== respHeaders.length
+          ? { responseHeaders: filteredHeaders }
+          : {};
+      } catch (e) {
+        return {};
+      }
+    },
+    { urls: ["http://*/*", "https://*/*"] },
+    ["blocking", "responseHeaders"]
+  );
+}
+
+if (browser.webRequest.onCompleted && browser.webRequest.onCompleted.addListener) {
+  browser.webRequest.onCompleted.addListener(
+    (details) => {
+      if (details && details.requestId) pendingServiceWorkerReqs.delete(details.requestId);
+    },
+    { urls: ["http://*/*", "https://*/*"] }
+  );
+}
+if (browser.webRequest.onErrorOccurred && browser.webRequest.onErrorOccurred.addListener) {
+  browser.webRequest.onErrorOccurred.addListener(
+    (details) => {
+      if (details && details.requestId) pendingServiceWorkerReqs.delete(details.requestId);
+    },
+    { urls: ["http://*/*", "https://*/*"] }
+  );
+}
 
 function findRuleByChallenger(challenger) {
   if (!challenger || !challenger.host) return null;

@@ -20,6 +20,7 @@
 
   const cfg = Object.assign({}, defaultCfg, window.__vaultTabPreSpoof || {});
   let geoConfigVersion = 0;
+  const geoPermNotifiers = new Set();
   window.addEventListener("__vaultTabCfg", (ev) => {
     try {
       if (ev && typeof ev.detail === "string") {
@@ -31,6 +32,9 @@
         Object.assign(cfg, next);
         if (geoChanged) {
           geoConfigVersion++;
+          geoPermNotifiers.forEach((fn) => {
+            try { fn(); } catch (e) {}
+          });
         }
       }
     } catch (e) {}
@@ -201,6 +205,7 @@
           try {
             const fmt = new OrigDTF("en-US", {
               timeZone: tz,
+              era: "short",
               hour12: false,
               hourCycle: "h23",
               weekday: "short",
@@ -220,6 +225,15 @@
           }
         };
 
+        const hasExplicitTzInString = (str) => {
+          const s = String(str || "").trim();
+          if (!s) return true;
+          if (/^[+-]?\d{4,6}(-\d{2}(-\d{2})?)?$/.test(s)) return true;
+          if (/(?:Z|[+-]\d{2}:?\d{2}|\b(?:UTC|GMT|[ECMP][SD]T)\b)\s*$/i.test(s)) return true;
+          if (/\bGMT[+-]\d{2,4}\b/i.test(s)) return true;
+          return false;
+        };
+
         const getZonedParts = (dateOrMs, tz) => {
           try {
             const ms = typeof dateOrMs === "number" ? dateOrMs : origGetTime.call(dateOrMs);
@@ -229,7 +243,10 @@
             const parts = fmt.formatToParts(new OrigDate(ms));
             const map = {};
             for (const p of parts) map[p.type] = p.value;
-            const year = Number(map.year);
+            let year = Number(map.year);
+            if (map.era && /^b/i.test(map.era) && Number.isFinite(year)) {
+              year = 1 - year;
+            }
             const month = Number(map.month);
             const day = Number(map.day);
             const hourRaw = Number(map.hour);
@@ -416,6 +433,44 @@
           wrapLocalGetter("getMinutes", (zp) => zp.minute);
           wrapLocalGetter("getSeconds", (zp) => zp.second);
 
+          const adjustLocalMsToTz = (t0, tz) => {
+            if (!tz || !Number.isFinite(t0)) return t0;
+            const realOff = origOffset.call(new OrigDate(t0));
+            const zp1 = getZonedParts(t0, tz);
+            if (zp1 === null || zp1.offsetMin === realOff) return t0;
+            let adjusted = t0 + (zp1.offsetMin - realOff) * 60000;
+            const zp2 = getZonedParts(adjusted, tz);
+            if (zp2 !== null && zp2.offsetMin !== zp1.offsetMin) {
+              adjusted = t0 + (zp2.offsetMin - realOff) * 60000;
+            }
+            return adjusted;
+          };
+
+          const origParse = OrigDate.parse;
+          if (typeof origParse === "function") {
+            const wrappedParse = markNative(function(dateStr) {
+              const t0 = origParse.apply(OrigDate, arguments);
+              if (
+                cfg.timezone &&
+                arguments.length >= 1 &&
+                typeof dateStr === "string" &&
+                Number.isFinite(t0) &&
+                !hasExplicitTzInString(dateStr)
+              ) {
+                return adjustLocalMsToTz(t0, cfg.timezone);
+              }
+              return t0;
+            }, "parse");
+            try {
+              Object.defineProperty(OrigDate, "parse", {
+                value: wrappedParse,
+                writable: true,
+                enumerable: false,
+                configurable: true
+              });
+            } catch (e) {}
+          }
+
           if (typeof win.Proxy === "function" && origSetTime) {
             try {
               const WrappedDate = new win.Proxy(OrigDate, {
@@ -424,17 +479,14 @@
                 },
                 construct: function(target, args, newTarget) {
                   const inst = Reflect.construct(target, args, newTarget);
-                  if (cfg.timezone && args.length >= 2) {
-                    const t0 = origGetTime.call(inst);
-                    if (Number.isFinite(t0)) {
-                      const realOff = origOffset.call(inst);
-                      const zp1 = getZonedParts(t0, cfg.timezone);
-                      if (zp1 !== null && zp1.offsetMin !== realOff) {
-                        let adjusted = t0 + (zp1.offsetMin - realOff) * 60000;
-                        const zp2 = getZonedParts(adjusted, cfg.timezone);
-                        if (zp2 !== null && zp2.offsetMin !== zp1.offsetMin) {
-                          adjusted = t0 + (zp2.offsetMin - realOff) * 60000;
-                        }
+                  if (cfg.timezone) {
+                    const needsAdjust =
+                      args.length >= 2 ||
+                      (args.length === 1 && typeof args[0] === "string" && !hasExplicitTzInString(args[0]));
+                    if (needsAdjust) {
+                      const t0 = origGetTime.call(inst);
+                      const adjusted = adjustLocalMsToTz(t0, cfg.timezone);
+                      if (adjusted !== t0) {
                         origSetTime.call(inst, adjusted);
                       }
                     }
@@ -484,6 +536,8 @@
         wrapIntlCtor("PluralRules");
         wrapIntlCtor("Collator");
         wrapIntlCtor("ListFormat");
+        wrapIntlCtor("DisplayNames");
+        wrapIntlCtor("Segmenter");
       }
 
       // Screen dimensions & DPR
@@ -706,6 +760,26 @@
       let geoAskInFlight = false;
       let geoAskWaiters = [];
       const pendingGeoAsks = new Map();
+      const geoPermUpdaters = [];
+      const currentGeoPermState = () => {
+        if (cfg.geoMode === "BLOCK") return "denied";
+        if (cfg.geoMode === "ALLOW" && hasSpoofedGeo()) return "granted";
+        if (hasSpoofedGeo()) {
+          syncGeoDecisionVersion();
+          return geoDecision || "prompt";
+        }
+        return null;
+      };
+      const notifyGeoPermStatuses = () => {
+        const nextState = currentGeoPermState();
+        if (!nextState) return;
+        for (let i = 0; i < geoPermUpdaters.length; i++) {
+          try {
+            geoPermUpdaters[i](nextState);
+          } catch (e) {}
+        }
+      };
+      geoPermNotifiers.add(notifyGeoPermStatuses);
 
       const syncGeoDecisionVersion = () => {
         if (geoDecisionVersion !== geoConfigVersion) {
@@ -763,6 +837,7 @@
           if (reqVersion === geoConfigVersion && (outcome === "granted" || outcome === "denied")) {
             geoDecisionVersion = reqVersion;
             geoDecision = outcome;
+            notifyGeoPermStatuses();
           }
           flushGeoWaiters(outcome);
         };
@@ -886,26 +961,56 @@
         : (win.navigator && win.navigator.permissions ? win.navigator.permissions : null);
       if (permProto && typeof permProto.query === "function") {
         const origPermQuery = permProto.query;
-        const makePermStatus = (state) => ({
-          name: "geolocation",
-          state: state,
-          onchange: null,
-          addEventListener: function() {},
-          removeEventListener: function() {},
-          dispatchEvent: function() { return false; }
-        });
+        const makePermStatus = (initialState) => {
+          let state = initialState;
+          const changeListeners = new Set();
+          const status = {
+            name: "geolocation",
+            get state() { return state; },
+            onchange: null,
+            addEventListener: function(type, fn) {
+              if (type === "change" && typeof fn === "function") {
+                changeListeners.add(fn);
+              }
+            },
+            removeEventListener: function(type, fn) {
+              if (type === "change") {
+                changeListeners.delete(fn);
+              }
+            },
+            dispatchEvent: function(ev) {
+              if (!ev || ev.type !== "change") return false;
+              if (typeof status.onchange === "function") {
+                try { status.onchange.call(status, ev); } catch (e) {}
+              }
+              changeListeners.forEach((fn) => {
+                try { fn.call(status, ev); } catch (e) {}
+              });
+              return true;
+            }
+          };
+          geoPermUpdaters.push(function(nextState) {
+            if (nextState === state) return;
+            state = nextState;
+            const ev = { type: "change", target: status, currentTarget: status };
+            if (typeof status.onchange === "function") {
+              try { status.onchange.call(status, ev); } catch (e) {}
+            }
+            changeListeners.forEach((fn) => {
+              try { fn.call(status, ev); } catch (e) {}
+            });
+          });
+          if (geoPermUpdaters.length > 16) {
+            geoPermUpdaters.shift();
+          }
+          return status;
+        };
         permProto.query = markNative(function(descriptor) {
           try {
             if (descriptor && descriptor.name === "geolocation") {
-              if (cfg.geoMode === "BLOCK") {
-                return win.Promise.resolve(makePermStatus("denied"));
-              }
-              if (cfg.geoMode === "ALLOW" && hasSpoofedGeo()) {
-                return win.Promise.resolve(makePermStatus("granted"));
-              }
-              if (hasSpoofedGeo()) {
-                syncGeoDecisionVersion();
-                return win.Promise.resolve(makePermStatus(geoDecision || "prompt"));
+              const resolved = currentGeoPermState();
+              if (resolved) {
+                return win.Promise.resolve(makePermStatus(resolved));
               }
             }
           } catch (e) {}
@@ -1048,7 +1153,7 @@
                 if (dtfCache.has(tz)) return dtfCache.get(tz);
                 try {
                   const fmt = new OrigDTF("en-US", {
-                    timeZone: tz, hour12: false, hourCycle: "h23",
+                    timeZone: tz, era: "short", hour12: false, hourCycle: "h23",
                     weekday: "short", year: "numeric", month: "2-digit", day: "2-digit",
                     hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "long"
                   });
@@ -1060,6 +1165,15 @@
                 }
               };
 
+              const hasExpTzStr = function(str) {
+                const s = String(str || "").trim();
+                if (!s) return true;
+                if (/^[+-]?\d{4,6}(-\d{2}(-\d{2})?)?$/.test(s)) return true;
+                if (/(?:Z|[+-]\d{2}:?\d{2}|\b(?:UTC|GMT|[ECMP][SD]T)\b)\s*$/i.test(s)) return true;
+                if (/\bGMT[+-]\d{2,4}\b/i.test(s)) return true;
+                return false;
+              };
+
               const getParts = function(dateOrMs, tz) {
                 try {
                   const ms = typeof dateOrMs === "number" ? dateOrMs : origGetTime.call(dateOrMs);
@@ -1069,7 +1183,8 @@
                   const parts = fmt.formatToParts(new OrigDate(ms));
                   const m = {};
                   for (let i = 0; i < parts.length; i++) m[parts[i].type] = parts[i].value;
-                  const y = g.Number(m.year);
+                  let y = g.Number(m.year);
+                  if (m.era && /^b/i.test(m.era) && g.Number.isFinite(y)) y = 1 - y;
                   const mo = g.Number(m.month);
                   const d = g.Number(m.day);
                   const hrRaw = g.Number(m.hour);
@@ -1209,23 +1324,43 @@
                 wrapG("getMinutes", function(zp) { return zp.minute; });
                 wrapG("getSeconds", function(zp) { return zp.second; });
 
+                const adjLocalMs = function(t0, tz) {
+                  if (!tz || !g.Number.isFinite(t0)) return t0;
+                  const rOff = origOffset.call(new OrigDate(t0));
+                  const zp1 = getParts(t0, tz);
+                  if (zp1 === null || zp1.offsetMin === rOff) return t0;
+                  let adj = t0 + (zp1.offsetMin - rOff) * 60000;
+                  const zp2 = getParts(adj, tz);
+                  if (zp2 !== null && zp2.offsetMin !== zp1.offsetMin) adj = t0 + (zp2.offsetMin - rOff) * 60000;
+                  return adj;
+                };
+
+                const origParseW = OrigDate.parse;
+                if (typeof origParseW === "function") {
+                  const wp = mark(function(ds) {
+                    const t0 = origParseW.apply(OrigDate, arguments);
+                    if (c.timezone && arguments.length >= 1 && typeof ds === "string" && g.Number.isFinite(t0) && !hasExpTzStr(ds)) {
+                      return adjLocalMs(t0, c.timezone);
+                    }
+                    return t0;
+                  }, "parse");
+                  try { g.Object.defineProperty(OrigDate, "parse", { value: wp, writable: true, enumerable: false, configurable: true }); } catch (e) {}
+                }
+
                 if (typeof g.Proxy === "function" && origSetTime) {
                   try {
                     const WDate = new g.Proxy(OrigDate, {
                       apply: function() { return DP.toString.call(new OrigDate()); },
                       construct: function(target, args, newTarget) {
                         const inst = g.Reflect.construct(target, args, newTarget);
-                        if (c.timezone && args.length >= 2) {
-                          const t0 = origGetTime.call(inst);
-                          if (g.Number.isFinite(t0)) {
-                            const rOff = origOffset.call(inst);
-                            const zp1 = getParts(t0, c.timezone);
-                            if (zp1 !== null && zp1.offsetMin !== rOff) {
-                              let adj = t0 + (zp1.offsetMin - rOff) * 60000;
-                              const zp2 = getParts(adj, c.timezone);
-                              if (zp2 !== null && zp2.offsetMin !== zp1.offsetMin) adj = t0 + (zp2.offsetMin - rOff) * 60000;
-                              origSetTime.call(inst, adj);
-                            }
+                        if (c.timezone) {
+                          const needsAdj =
+                            args.length >= 2 ||
+                            (args.length === 1 && typeof args[0] === "string" && !hasExpTzStr(args[0]));
+                          if (needsAdj) {
+                            const t0 = origGetTime.call(inst);
+                            const adj = adjLocalMs(t0, c.timezone);
+                            if (adj !== t0) origSetTime.call(inst, adj);
                           }
                         }
                         return inst;
@@ -1257,6 +1392,8 @@
               wrapIC("PluralRules");
               wrapIC("Collator");
               wrapIC("ListFormat");
+              wrapIC("DisplayNames");
+              wrapIC("Segmenter");
             }
           } catch (e) {}
         }
@@ -1280,60 +1417,72 @@
           } catch (e) {}
         };
 
-        const WrappedWorker = function(scriptURL, options) {
-          if (!new.target) {
-            throw new win.TypeError("Failed to construct 'Worker': Please use the 'new' operator.");
-          }
-          if (!cfg.timezone && !cfg.localeCode && !cfg.antiFingerprint) {
-            return Reflect.construct(OrigWorker, arguments, new.target);
-          }
+        const buildWorkerWrapperBlob = (scriptURL, options) => {
           const urlStr = String(scriptURL || "");
           const isModule = !!(options && options.type === "module");
-          let tempUrl = null;
-          try {
-            if (urlStr.indexOf("blob:") === 0) {
-              const origBlob = blobRegistry.get(urlStr);
-              if (origBlob) {
-                const wrappedBlob = new OrigBlob(
-                  [buildWorkerBootstrap(), origBlob],
-                  { type: origBlob.type || "application/javascript" }
-                );
-                tempUrl = origCreateObjectURL.call(URLCtor, wrappedBlob);
-                const workerArgs = options === undefined ? [tempUrl] : [tempUrl, options];
-                const worker = Reflect.construct(OrigWorker, workerArgs, new.target);
-                scheduleTempRevoke(tempUrl);
-                return worker;
-              }
-            } else if (!isModule && urlStr && urlStr.indexOf("data:") !== 0 && win.location && win.location.href) {
-              const parsed = new URLCtor(urlStr, win.location.href);
-              const isHttp = parsed.protocol === "http:" || parsed.protocol === "https:";
-              if (isHttp && parsed.origin === win.location.origin) {
-                const wrapperCode = buildWorkerBootstrap() + "\nimportScripts(" + JSON.stringify(parsed.href) + ");\n";
-                const wrappedBlob = new OrigBlob([wrapperCode], { type: "application/javascript" });
-                tempUrl = origCreateObjectURL.call(URLCtor, wrappedBlob);
-                const workerArgs = options === undefined ? [tempUrl] : [tempUrl, options];
-                const worker = Reflect.construct(OrigWorker, workerArgs, new.target);
-                scheduleTempRevoke(tempUrl);
-                return worker;
-              }
+          if (urlStr.indexOf("blob:") === 0) {
+            const origBlob = blobRegistry.get(urlStr);
+            if (origBlob) {
+              return new OrigBlob(
+                [buildWorkerBootstrap(), origBlob],
+                { type: origBlob.type || "application/javascript" }
+              );
             }
-          } catch (e) {
-            if (tempUrl) {
-              try { origRevokeObjectURL.call(URLCtor, tempUrl); } catch (e2) {}
+          } else if (urlStr && urlStr.indexOf("data:") !== 0 && win.location && win.location.href) {
+            const parsed = new URLCtor(urlStr, win.location.href);
+            const isHttp = parsed.protocol === "http:" || parsed.protocol === "https:";
+            if (isHttp && parsed.origin === win.location.origin) {
+              const loader = isModule
+                ? "\nimport(" + JSON.stringify(parsed.href) + ");\n"
+                : "\nimportScripts(" + JSON.stringify(parsed.href) + ");\n";
+              return new OrigBlob([buildWorkerBootstrap() + loader], { type: "application/javascript" });
             }
           }
-          return Reflect.construct(OrigWorker, arguments, new.target);
+          return null;
         };
-        WrappedWorker.prototype = OrigWorker.prototype;
-        markNative(WrappedWorker, "Worker");
-        try {
-          Object.defineProperty(win, "Worker", {
-            value: WrappedWorker,
-            writable: true,
-            enumerable: false,
-            configurable: true
-          });
-        } catch (e) {}
+
+        const wrapWorkerCtor = (ctorName, OrigCtor) => {
+          if (typeof OrigCtor !== "function") return;
+          const WrappedCtor = function(scriptURL, options) {
+            if (!new.target) {
+              throw new win.TypeError("Failed to construct '" + ctorName + "': Please use the 'new' operator.");
+            }
+            if (!cfg.timezone && !cfg.localeCode && !cfg.antiFingerprint) {
+              return Reflect.construct(OrigCtor, arguments, new.target);
+            }
+            let tempUrl = null;
+            try {
+              const wrappedBlob = buildWorkerWrapperBlob(scriptURL, options);
+              if (wrappedBlob) {
+                tempUrl = origCreateObjectURL.call(URLCtor, wrappedBlob);
+                const workerArgs = options === undefined ? [tempUrl] : [tempUrl, options];
+                const worker = Reflect.construct(OrigCtor, workerArgs, new.target);
+                scheduleTempRevoke(tempUrl);
+                return worker;
+              }
+            } catch (e) {
+              if (tempUrl) {
+                try { origRevokeObjectURL.call(URLCtor, tempUrl); } catch (e2) {}
+              }
+            }
+            return Reflect.construct(OrigCtor, arguments, new.target);
+          };
+          WrappedCtor.prototype = OrigCtor.prototype;
+          markNative(WrappedCtor, ctorName);
+          try {
+            Object.defineProperty(win, ctorName, {
+              value: WrappedCtor,
+              writable: true,
+              enumerable: false,
+              configurable: true
+            });
+          } catch (e) {}
+        };
+
+        wrapWorkerCtor("Worker", OrigWorker);
+        if (typeof win.SharedWorker === "function") {
+          wrapWorkerCtor("SharedWorker", win.SharedWorker);
+        }
       }
 
       // Propagate synchronously into dynamically created about:blank / srcdoc iframes

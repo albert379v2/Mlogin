@@ -252,7 +252,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                 BatchAutodetectOutcome(
                                     timezoneOverride = exit.timezone,
                                     locale = ProxyAutodetectRules
-                                        .localeForCountry(exit.countryCode)
+                                        .resolveLocale(exit)
                                 )
                             }
                         }

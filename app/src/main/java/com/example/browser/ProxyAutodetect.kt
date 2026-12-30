@@ -14,7 +14,10 @@ data class DetectedProxyExit(
     val city: String,
     val timezone: String,
     val latitude: Double? = null,
-    val longitude: Double? = null
+    val longitude: Double? = null,
+    val region: String = "",
+    val regionCode: String = "",
+    val languages: String = ""
 ) {
     val hasCoordinates: Boolean
         get() = latitude != null && longitude != null &&
@@ -52,13 +55,43 @@ object ProxyAutodetectRules {
     fun canAutodetect(config: ProxyConfig): Boolean = config.isConfigured
 
     /**
+     * Matches comma-separated BCP-47 language tags reported by an IP API
+     * (e.g. ipapi.co's "en-CA,fr-CA,iu") against the exact locales offered by
+     * the profile form. Returns null when no offered tag matches exactly.
+     */
+    fun localeFromLanguages(rawLanguages: String): ProfileLocale? {
+        if (rawLanguages.isBlank()) return null
+        val tags = rawLanguages.split(',')
+            .map { it.substringBefore(';').trim() }
+            .filter { it.isNotEmpty() }
+        for (tag in tags) {
+            val exact = ProfileLocale.entries.firstOrNull {
+                it.code.equals(tag, ignoreCase = true)
+            }
+            if (exact != null) return exact
+        }
+        return null
+    }
+
+    /**
+     * Resolves the best profile locale for a detected proxy exit: prefers an
+     * exact match from the API's reported languages list when available, then
+     * falls back to country-code mapping.
+     */
+    fun resolveLocale(detected: DetectedProxyExit): ProfileLocale? =
+        localeFromLanguages(detected.languages) ?: localeForCountry(detected.countryCode)
+
+    /**
      * Suggested profile locale for an exit country, limited to the locales
-     * the profile form offers. Ambiguous (e.g. CH, CA) or unmapped countries
-     * return null so the form keeps whatever the user had selected.
+     * the profile form offers. Ambiguous countries without a dominant offered
+     * locale (e.g. CH) or unmapped countries return null so the form keeps
+     * whatever the user had selected. Canada maps to EN_CA (whose
+     * Accept-Language header also includes fr-CA as a secondary preference).
      */
     fun localeForCountry(countryCode: String): ProfileLocale? =
         when (countryCode.trim().uppercase()) {
             "US", "NZ", "IE" -> ProfileLocale.EN_US
+            "CA" -> ProfileLocale.EN_CA
             "GB" -> ProfileLocale.EN_GB
             "AU" -> ProfileLocale.EN_AU
             "MX" -> ProfileLocale.ES_MX
@@ -95,15 +128,15 @@ object ProxyAutodetectRules {
     /**
      * Applies a detection to the current form values. The timezone field is
      * filled only when the exit reported one; the locale changes only when
-     * the country maps clearly; coordinates are carried only when valid.
-     * Nothing is saved: the user reviews and saves with the normal flow.
+     * the exit languages or country map clearly; coordinates are carried only
+     * when valid. Nothing is saved: the user reviews and saves with the normal flow.
      */
     fun applyToForm(
         currentTimezoneOverride: String,
         currentLocale: ProfileLocale,
         detected: DetectedProxyExit
     ): AutodetectFormUpdate {
-        val suggestedLocale = localeForCountry(detected.countryCode)
+        val suggestedLocale = resolveLocale(detected)
         val newTimezone = detected.timezone.ifBlank { currentTimezoneOverride }
         val cityLabel = listOf(detected.city, detected.countryCode)
             .filter { it.isNotBlank() }

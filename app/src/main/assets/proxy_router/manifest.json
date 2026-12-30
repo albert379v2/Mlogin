@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "VaultTab Proxy Router",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "applications": {
     "gecko": {
       "id": "proxy-router@vaulttab.local"
@@ -20,7 +20,7 @@
     "<all_urls>"
   ],
   "background": {
-    "scripts": ["background.js"]
+    "scripts": ["worker_spoof.js", "background.js"]
   },
   "content_scripts": [
     {

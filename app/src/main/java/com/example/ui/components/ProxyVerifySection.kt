@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -613,8 +614,10 @@ private fun PreviewMetaRow(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = SlateTextMuted,
-            modifier = Modifier.width(96.dp)
+            maxLines = 1,
+            modifier = Modifier.widthIn(min = 108.dp)
         )
+        Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = value,
             style = MaterialTheme.typography.labelSmall,

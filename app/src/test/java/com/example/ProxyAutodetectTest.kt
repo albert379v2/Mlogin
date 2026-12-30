@@ -29,10 +29,65 @@ class ProxyAutodetectTest {
 
     @Test
     fun localeMappingLeavesAmbiguousCountriesAlone() {
+        assertEquals(ProfileLocale.EN_CA, ProxyAutodetectRules.localeForCountry("CA"))
         assertNull(ProxyAutodetectRules.localeForCountry("CH"))
-        assertNull(ProxyAutodetectRules.localeForCountry("CA"))
         assertNull(ProxyAutodetectRules.localeForCountry(""))
         assertNull(ProxyAutodetectRules.localeForCountry("ZZ"))
+    }
+
+    @Test
+    fun resolveLocalePrefersExactApiLanguageMatchThenCountryFallback() {
+        assertEquals(
+            ProfileLocale.FR_CA,
+            ProxyAutodetectRules.resolveLocale(
+                DetectedProxyExit(
+                    ip = "198.51.100.1",
+                    country = "Canada",
+                    countryCode = "CA",
+                    city = "Quebec City",
+                    timezone = "America/Toronto",
+                    languages = "fr-CA,en-CA"
+                )
+            )
+        )
+        assertEquals(
+            ProfileLocale.EN_CA,
+            ProxyAutodetectRules.resolveLocale(
+                DetectedProxyExit(
+                    ip = "198.51.100.2",
+                    country = "Canada",
+                    countryCode = "CA",
+                    city = "Montreal",
+                    timezone = "America/Toronto",
+                    languages = "en-CA,fr-CA,iu"
+                )
+            )
+        )
+        assertEquals(
+            ProfileLocale.EN_CA,
+            ProxyAutodetectRules.resolveLocale(
+                DetectedProxyExit(
+                    ip = "198.51.100.3",
+                    country = "Canada",
+                    countryCode = "CA",
+                    city = "Montreal",
+                    timezone = "America/Toronto",
+                    languages = ""
+                )
+            )
+        )
+        assertNull(
+            ProxyAutodetectRules.resolveLocale(
+                DetectedProxyExit(
+                    ip = "198.51.100.4",
+                    country = "Switzerland",
+                    countryCode = "CH",
+                    city = "Zurich",
+                    timezone = "Europe/Zurich",
+                    languages = "de-CH,fr-CH,it-CH,rm"
+                )
+            )
+        )
     }
 
     @Test
