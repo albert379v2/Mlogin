@@ -81,4 +81,35 @@ class HardwareConfigTest {
         assertEquals("", spec.webglRenderer)
         assertEquals("REAL", spec.webglMetaMode)
     }
+
+    @Test
+    fun realScreenSentinelPreservedByNormalizationAndDisablesSpoof() {
+        val real = HardwareRules.SCREEN_OPTIONS.first { it.id == "real" }
+        assertEquals(HardwareRules.SCREEN_REAL_SENTINEL, HardwareRules.normalizeScreenWidth(real.width))
+        assertEquals(HardwareRules.SCREEN_REAL_SENTINEL, HardwareRules.normalizeScreenHeight(real.height))
+        assertEquals(-1f, HardwareRules.normalizePixelRatio(real.pixelRatio), 0.0001f)
+        assertEquals("real", HardwareRules.selectedScreenOptionId(real.width, real.height, real.pixelRatio))
+        assertEquals("preset", HardwareRules.selectedScreenOptionId(0, 0, 0f))
+        assertEquals(0, HardwareRules.normalizeScreenWidth(-5))
+        assertEquals(0, HardwareRules.normalizeScreenHeight(-5))
+        assertEquals(0f, HardwareRules.normalizePixelRatio(Float.NaN), 0.0001f)
+
+        val profile = TabProfileEntity(
+            id = "tab-real-screen",
+            slotNumber = 3,
+            label = "Real Screen",
+            currentUrl = "https://example.com",
+            pageTitle = "Example",
+            contextId = "ctx-real-screen",
+            profileDirName = "tab-real-screen",
+            devicePreset = DevicePreset.POCO_F3.name,
+            screenWidthOverride = real.width,
+            screenHeightOverride = real.height,
+            pixelRatioOverride = real.pixelRatio
+        )
+        val spec = TabSpoofSpec.fromProfile(profile)
+        assertEquals(0, spec.screenWidth)
+        assertEquals(0, spec.screenHeight)
+        assertEquals(0f, spec.pixelRatio, 0.0001f)
+    }
 }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -130,6 +131,7 @@ fun ProfileEditorDialog(
     onSave: (NewTabProfileConfig) -> Unit,
     onSaveProxyToBank: (SavedProxyEntity) -> Unit = {},
     onAnalyzeSession: ((TabProfileEntity) -> Unit)? = null,
+    onResetSitePermissions: ((TabProfileEntity, (Int) -> Unit) -> Unit)? = null,
     onOpenHistory: ((TabProfileEntity) -> Unit)? = null,
     onDeleteProfile: ((TabProfileEntity) -> Unit)? = null
 ) {
@@ -208,6 +210,7 @@ fun ProfileEditorDialog(
     var showGeolocationPicker by remember(key) { mutableStateOf(false) }
     var showLanguagePicker by remember(key) { mutableStateOf(false) }
     var bankFeedback by remember(key) { mutableStateOf<String?>(null) }
+    var resetPermissionsFeedback by remember(key) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
@@ -1126,11 +1129,45 @@ fun ProfileEditorDialog(
                             if (tab != null && onAnalyzeSession != null) {
                                 OutlinedButton(
                                     onClick = { onAnalyzeSession(tab) },
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
                                 ) {
                                     Text(
                                         "Analizar sesión / salud del proxy",
                                         color = SlateTextSecondary
+                                    )
+                                }
+                            }
+                            if (tab != null && onResetSitePermissions != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onResetSitePermissions(tab) { count ->
+                                            resetPermissionsFeedback = if (count > 0) {
+                                                "Se restablecieron $count permiso(s) de sitios. Volverán a preguntar."
+                                            } else {
+                                                "No había permisos de sitios guardados en este perfil."
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("profile_reset_site_permissions_button")
+                                ) {
+                                    Text(
+                                        "Restablecer permisos de sitios",
+                                        color = SlateTextSecondary
+                                    )
+                                }
+                                resetPermissionsFeedback?.let { msg ->
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CyberTeal,
+                                        modifier = Modifier.testTag(
+                                            "profile_reset_site_permissions_feedback"
+                                        )
                                     )
                                 }
                             }

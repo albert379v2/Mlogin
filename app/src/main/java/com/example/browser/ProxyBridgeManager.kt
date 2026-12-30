@@ -96,7 +96,13 @@ data class TabSpoofSpec(
             } else {
                 com.example.data.HardwareRules.formatFirefoxRenderer(rawRenderer)
             }
-            val useScreenOverride = profile.screenWidthOverride > 0 &&
+            val keepRealScreen = com.example.data.HardwareRules.isRealScreen(
+                profile.screenWidthOverride,
+                profile.screenHeightOverride,
+                profile.pixelRatioOverride
+            )
+            val useScreenOverride = !keepRealScreen &&
+                profile.screenWidthOverride > 0 &&
                 profile.screenHeightOverride > 0 &&
                 profile.pixelRatioOverride > 0f
             return TabSpoofSpec(
@@ -109,9 +115,21 @@ data class TabSpoofSpec(
                 deviceMemoryGb = preset.deviceMemoryGb,
                 webglVendor = effectiveVendor,
                 webglRenderer = effectiveRenderer,
-                screenWidth = if (useScreenOverride) profile.screenWidthOverride else preset.screenWidth,
-                screenHeight = if (useScreenOverride) profile.screenHeightOverride else preset.screenHeight,
-                pixelRatio = if (useScreenOverride) profile.pixelRatioOverride else preset.pixelRatio,
+                screenWidth = when {
+                    keepRealScreen -> 0
+                    useScreenOverride -> profile.screenWidthOverride
+                    else -> preset.screenWidth
+                },
+                screenHeight = when {
+                    keepRealScreen -> 0
+                    useScreenOverride -> profile.screenHeightOverride
+                    else -> preset.screenHeight
+                },
+                pixelRatio = when {
+                    keepRealScreen -> 0f
+                    useScreenOverride -> profile.pixelRatioOverride
+                    else -> preset.pixelRatio
+                },
                 antiFingerprint = profile.antiFingerprint && preset != DevicePreset.NATIVE,
                 blockWebRtc = profile.blockWebRtc,
                 seed = profile.fingerprintSeed,

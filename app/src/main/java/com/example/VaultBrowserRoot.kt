@@ -475,6 +475,9 @@ internal fun VaultBrowserRoot(
                         engineManager.runBackgroundCheckMyIp(target, activity)
                     }
                 },
+                onResetSitePermissions = { candidate, onDone ->
+                    viewModel.clearSitePermissions(candidate, onDone)
+                },
                 onOpenHistory = { candidate ->
                     viewModel.dismissTabConfig()
                     viewModel.openHistory(candidate)

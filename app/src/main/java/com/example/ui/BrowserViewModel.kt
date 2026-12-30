@@ -844,6 +844,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
+     * Borra las decisiones recordadas de permisos de sitio ("permitir siempre" /
+     * "bloquear") del contenedor del perfil, para que los sitios vuelvan a
+     * preguntar en la próxima solicitud.
+     */
+    fun clearSitePermissions(profile: TabProfileEntity, onDone: (Int) -> Unit = {}) {
+        viewModelScope.launch {
+            val count = runCatching {
+                repository.clearSitePermissions(profile.contextId)
+            }.getOrDefault(0)
+            statusMessageFlow.value = if (count > 0) {
+                "Permisos de sitios restablecidos ($count) en \"${profile.label}\"."
+            } else {
+                "No había permisos de sitios guardados en \"${profile.label}\"."
+            }
+            onDone(count)
+        }
+    }
+
+    /**
      * Runs a single background health check the first time a profile is
      * started (when no cached snapshot exists in Room). It is announced
      * with a snackbar: the check sends diagnostic traffic through the

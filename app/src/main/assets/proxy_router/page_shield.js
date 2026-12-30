@@ -655,7 +655,7 @@
         if (!OrigRtc) return;
         const GuardedRtc = function(...args) {
           if (cfg.blockWebRtc) {
-            throw new win.DOMException("WebRTC disabled by VaultTab profile isolation", "NotAllowedError");
+            throw new win.DOMException("The request is not allowed by the user agent or the platform in the current context.", "NotAllowedError");
           }
           return new OrigRtc(...args);
         };

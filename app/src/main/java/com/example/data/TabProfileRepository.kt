@@ -639,6 +639,10 @@ class TabProfileRepository(
         )
     }
 
+    /** Borra todas las decisiones recordadas de permisos de sitio para el contenedor. */
+    suspend fun clearSitePermissions(contextId: String): Int =
+        sitePermissionDao?.deleteByContext(contextId) ?: 0
+
     suspend fun getAllContextIds(): Set<String> =
         dao.getAllProfilesSync().map { it.contextId }.toSet()
 

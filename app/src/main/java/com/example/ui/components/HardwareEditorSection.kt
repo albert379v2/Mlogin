@@ -95,6 +95,8 @@ fun HardwareEditorSection(
         ).ifEmpty { "Nativo" }
     }
     val effectiveScreen = when {
+        HardwareRules.isRealScreen(screenWidthOverride, screenHeightOverride, pixelRatioOverride) ->
+            "Nativa del dispositivo"
         screenWidthOverride > 0 && screenHeightOverride > 0 && pixelRatioOverride > 0f ->
             "${screenWidthOverride}×${screenHeightOverride} @ ${pixelRatioOverride}"
         devicePreset.screenWidth > 0 && devicePreset.screenHeight > 0 ->
